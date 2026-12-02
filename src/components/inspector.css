@@ -1,32 +1,59 @@
-/* v4 信息检查器：桌面为 300px 左侧栏，≤900px 为底部 sheet。
-   材质用 95% 纸面 + 投影，不做常驻 backdrop-filter（300px 每帧重算太贵）。 */
+/* 信息抽屉：默认收起，打开时从右侧覆盖在图上（≤900px 为底部 sheet）。
+   不推挤画面：图片始终整屏；scrim 盖住图面，点一下收起。
+   材质用实色纸面 + 投影，不做常驻 backdrop-filter（整栏每帧重算太贵）。 */
+
+/* scrim：盖住图面，点击收起抽屉；与抽屉一起淡入淡出。 */
+.inspector__scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 36;
+  background: rgba(4, 4, 6, 0.46);
+  animation: inspector-scrim-in 220ms var(--ease-out);
+}
+
+.inspector__scrim.is-leaving {
+  animation: inspector-scrim-out 200ms var(--ease) forwards;
+  pointer-events: none;
+}
+
+@keyframes inspector-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes inspector-scrim-out {
+  to {
+    opacity: 0;
+  }
+}
 
 .inspector {
   position: fixed;
   top: 0;
+  right: 0;
   bottom: 0;
-  left: var(--seam-w);
   z-index: 38;
   display: flex;
-  width: 300px;
+  width: min(360px, 92vw);
   flex-direction: column;
   overflow: hidden;
-  border-right: 1px solid var(--hairline);
-  /* 实色纸面：95% 半透明会让墙上的标题透过检查器形成重影（聚焦截图里能看到）。 */
+  border-left: 1px solid var(--hairline);
+  /* 实色纸面：半透明会让墙上的标题透过抽屉形成重影。 */
   background:
     linear-gradient(180deg, #101013 0%, var(--surface) 32%, var(--surface) 100%);
-  box-shadow: 24px 0 64px rgba(0, 0, 0, 0.42);
+  box-shadow: -24px 0 64px rgba(0, 0, 0, 0.5);
   animation: inspector-in 220ms var(--ease-out);
 }
 
 @keyframes inspector-in {
   from {
     opacity: 0;
-    transform: translateX(-8px);
+    transform: translateX(16px);
   }
 }
 
-/* 退出：收起时先播离场动画，Sidebar 200ms 后才卸载（动画衔接，反馈问题 6）。 */
+/* 退出：收起时先播离场动画，Sidebar 200ms 后才卸载。 */
 .inspector.inspector--leave {
   animation: inspector-out 200ms var(--ease) forwards;
   pointer-events: none;
@@ -35,17 +62,8 @@
 @keyframes inspector-out {
   to {
     opacity: 0;
-    transform: translateX(-12px);
+    transform: translateX(24px);
   }
-}
-
-.inspector__handle {
-  display: none;
-}
-
-.inspector__handle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .inspector__scroll {
@@ -54,7 +72,7 @@
   padding: 18px 18px 26px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: rgba(247, 244, 238, 0.18) transparent;
+  scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent;
   scrollbar-width: thin;
 }
 
@@ -63,8 +81,8 @@
 }
 
 .inspector__scroll::-webkit-scrollbar-thumb {
-  border-radius: 4px;
-  background: rgba(247, 244, 238, 0.16);
+  border-radius: var(--r-0);
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 .inspector__head {
@@ -86,8 +104,8 @@
 
 .inspector__eyebrow {
   margin: 0 0 6px;
-  color: rgba(247, 244, 238, 0.42);
-  font-size: 10px;
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.18em;
   text-transform: uppercase;
@@ -96,11 +114,23 @@
 .inspector__title {
   margin: 0;
   color: var(--ink);
-  font-size: 20px;
+  font-size: var(--fs-title);
   font-weight: 600;
   letter-spacing: -0.025em;
   line-height: 1.18;
   overflow-wrap: anywhere;
+}
+
+/* 原始文件名降级成副标题：Hero 标题才是主角。 */
+.inspector__filename {
+  margin: 6px 0 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inspector__close {
@@ -111,8 +141,8 @@
   place-items: center;
   border: 0;
   border-radius: 50%;
-  color: rgba(247, 244, 238, 0.68);
-  background: rgba(247, 244, 238, 0.08);
+  color: color-mix(in srgb, var(--ink) 68%, transparent);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
   cursor: pointer;
   transition:
     color 160ms var(--ease),
@@ -121,7 +151,7 @@
 
 .inspector__close:hover {
   color: #fff;
-  background: rgba(247, 244, 238, 0.16);
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 .inspector__meta {
@@ -133,15 +163,15 @@
 }
 
 .inspector__meta dt {
-  color: rgba(247, 244, 238, 0.38);
-  font-size: 11px;
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
   letter-spacing: 0.04em;
 }
 
 .inspector__meta dd {
   margin: 0;
-  color: rgba(247, 244, 238, 0.82);
-  font-size: 12px;
+  color: color-mix(in srgb, var(--ink) 82%, transparent);
+  font-size: var(--fs-body);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -154,8 +184,8 @@
 
 .inspector__section h3 {
   margin: 0 0 10px;
-  color: rgba(247, 244, 238, 0.42);
-  font-size: 10px;
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.18em;
   text-transform: uppercase;
@@ -167,6 +197,31 @@
   gap: 11px;
 }
 
+.inspector__more {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.inspector__more summary {
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.inspector__more summary span {
+  margin-left: 6px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+.inspector__more[open] summary {
+  margin-bottom: 12px;
+}
+
 .inspector__taggroup {
   display: flex;
   flex-direction: column;
@@ -174,8 +229,8 @@
 }
 
 .inspector__taggroup-label {
-  color: rgba(247, 244, 238, 0.4);
-  font-size: 10px;
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.14em;
 }
@@ -190,11 +245,11 @@
   max-width: 100%;
   padding: 4px 9px;
   border: 0;
-  border-radius: 2px;
-  color: rgba(247, 244, 238, 0.8);
-  background: rgba(247, 244, 238, 0.08);
-  box-shadow: inset 0 0 0 1px rgba(247, 244, 238, 0.08);
-  font-size: 12px;
+  border-radius: var(--r-0);
+  color: color-mix(in srgb, var(--ink) 80%, transparent);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 8%, transparent);
+  font-size: var(--fs-body);
   line-height: 1.25;
   overflow-wrap: break-word;
   word-break: normal;
@@ -206,7 +261,7 @@
 
 .inspector__chip:hover {
   color: var(--ink);
-  background: rgba(247, 244, 238, 0.14);
+  background: color-mix(in srgb, var(--ink) 14.000000000000002%, transparent);
 }
 
 .inspector__chip--more {
@@ -218,15 +273,18 @@
   align-self: flex-start;
   padding: 4px 9px;
   border: 0;
-  border-radius: 2px;
-  color: color-mix(in srgb, var(--accent) 62%, #fff);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  font-size: 11px;
+  border-radius: var(--r-0);
+  /* DQ-06：展开按钮不再用强调色铺底；状态反馈交给文字亮度与发丝描边。 */
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font-size: var(--fs-micro);
   cursor: pointer;
 }
 
 .inspector__toggle:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
 }
 
 .inspector__similar {
@@ -240,9 +298,9 @@
   aspect-ratio: 1;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-8);
   background: #101012;
-  box-shadow: inset 0 0 0 1px rgba(247, 244, 238, 0.06);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 6%, transparent);
   cursor: pointer;
   transition:
     transform 220ms var(--ease),
@@ -268,8 +326,8 @@
 
 .inspector__hint {
   margin: 0;
-  color: rgba(247, 244, 238, 0.42);
-  font-size: 12px;
+  color: var(--ink-soft);
+  font-size: var(--fs-body);
   line-height: 1.5;
 }
 
@@ -301,10 +359,10 @@
 .inspector__primary {
   padding: 9px 12px;
   border: 0;
-  border-radius: 3px;
+  border-radius: var(--r-0);
   color: #08080a;
   background: var(--ink);
-  font-size: 12px;
+  font-size: var(--fs-body);
   font-weight: 700;
   letter-spacing: 0.06em;
   cursor: pointer;
@@ -324,7 +382,7 @@
 
 .inspector__link {
   color: color-mix(in srgb, var(--accent) 62%, #fff);
-  font-size: 12px;
+  font-size: var(--fs-body);
   text-decoration: none;
 }
 
@@ -347,17 +405,17 @@
 }
 
 @media (max-width: 900px) {
+  /* 窄屏改成底部 sheet：抽屉从下方滑入，图仍整屏。 */
   .inspector {
     top: auto;
     right: 0;
-    bottom: 0;
-    left: var(--seam-w);
+    bottom: var(--seam-h);
+    left: 0;
     width: auto;
-    max-height: 55vh;
-    transition: max-height 240ms var(--ease);
+    max-height: 68vh;
     border-top: 1px solid var(--hairline);
-    border-right: 0;
-    border-radius: 14px 14px 0 0;
+    border-left: 0;
+    border-radius: var(--r-12) var(--r-12) 0 0;
     box-shadow: 0 -24px 64px rgba(0, 0, 0, 0.5);
     animation: inspector-sheet-in 220ms var(--ease);
   }
@@ -380,57 +438,6 @@
     }
   }
 
-  .inspector__handle {
-    display: flex;
-    width: 100%;
-    height: 22px;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    border: 0;
-    background: none;
-    cursor: pointer;
-  }
-
-  .inspector__handle::before {
-    width: 36px;
-    height: 4px;
-    border-radius: 2px;
-    background: rgba(247, 244, 238, 0.24);
-    content: '';
-    transition:
-      background-color 160ms var(--ease),
-      transform 240ms var(--ease);
-  }
-
-  .inspector__handle:hover::before {
-    background: rgba(247, 244, 238, 0.42);
-  }
-
-  .inspector--collapsed .inspector__handle::before {
-    transform: scaleX(0.72);
-  }
-
-  /* 收起态只留把手 + 标题行：内容与操作区隐藏，画面让出 55vh。 */
-  .inspector--collapsed {
-    max-height: 112px;
-  }
-
-  .inspector--collapsed .inspector__scroll {
-    flex: none;
-    overflow: hidden;
-    padding-bottom: 0;
-  }
-
-  .inspector--collapsed .inspector__scroll > :not(.inspector__head) {
-    display: none;
-  }
-
-  .inspector--collapsed > .inspector__actions {
-    display: none;
-  }
-
   .inspector__scroll {
     padding: 10px 16px 18px;
   }
@@ -438,7 +445,24 @@
   /* 底部 sheet：footer 用安全区内边距，390 首屏就能点到返回/复制/全屏/原图。 */
   .inspector > .inspector__actions {
     gap: 6px;
-    padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 16px 12px;
+  }
+
+  .inspector__close {
+    width: 36px;
+    height: 36px;
+  }
+
+  .inspector__chip,
+  .inspector__toggle {
+    min-height: 36px;
+    padding: 8px 10px;
+  }
+
+  .inspector__link--button {
+    display: inline-flex;
+    min-height: 36px;
+    align-items: center;
   }
 
   .inspector__head {
@@ -449,6 +473,6 @@
 
 @media (max-width: 430px) {
   .inspector__title {
-    font-size: 19px;
+    font-size: var(--fs-title);
   }
 }

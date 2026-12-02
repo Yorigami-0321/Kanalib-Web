@@ -33,6 +33,11 @@ export interface WallCardProps {
   enterDelay?: number;
   /** 标签 → 该标签的张数，用来拼角标；拿不到就只显示标签名。 */
   tagCounts?: ReadonlyMap<string, number>;
+  /** 当前标签墙的标签；卡面不再重复它。 */
+  excludeTag?: string;
+  /** 画布 roving tabindex：只有当前卡是 0，其余为 -1。 */
+  tabIndex?: number;
+  onFocusIndex?: (index: number) => void;
   /** 右键 / 长按概要：信息直接叠在卡片上（Folia 图4 那种），不再弹浮层小卡。 */
   summary?: boolean;
   onCloseSummary?: () => void;
@@ -44,36 +49,175 @@ export interface WallCardProps {
   onSummary: (item: WallItem) => void;
 }
 
-/** 角标主标签的分类优先级：内容类优先，尺寸兜底；rating/meta/style 内部键不上卡面。 */
-const CHIP_CATEGORY_ORDER = ['general', 'character', 'copyright', 'artist', 'manual'];
+/** 角标主标签的分类优先级：角色/作品/画师比通用词更能说明这张图。 */
+const CHIP_CATEGORY_ORDER = ['character', 'copyright', 'artist', 'general', 'manual'];
 /** 概要标签只展示内容类，避免 rating:/style 之类内部键直接上屏。 */
 const SUMMARY_EXCLUDED_CATEGORIES = new Set(['rating', 'style', 'meta']);
 
-/** 角标文案：优先级最高的内容标签 · 张数；没有内容标签就退回 宽×高。 */
-function chipTextOf(item: WallItem, tagCounts?: ReadonlyMap<string, number>): string {
+/** 角标文案：优先角色/作品/画师；通用词取低频项，避免整墙都是 1girl。 */
+function chipTextOf(
+  item: WallItem,
+  tagCounts?: ReadonlyMap<string, number>,
+  excludeTag?: string,
+): string {
   let primary: TagTriple | null = null;
-  let primaryRank = CHIP_CATEGORY_ORDER.length;
+  let primaryScore = Number.POSITIVE_INFINITY;
   for (const tag of item.tags) {
     const rank = CHIP_CATEGORY_ORDER.indexOf(tag[1]);
     if (rank < 0) continue;
-    if (!primary || rank < primaryRank || (rank === primaryRank && tag[2] > primary[2])) {
+    if (excludeTag && tag[0] === excludeTag) continue;
+    const count = tagCounts?.get(tag[0]) ?? 0;
+    const score = rank * 1e9 + (tag[1] === 'general' ? count : -count);
+    if (score < primaryScore) {
       primary = tag;
-      primaryRank = rank;
+      primaryScore = score;
     }
   }
   if (primary) {
     const count = tagCounts?.get(primary[0]);
     const label = displayTag(primary[0]);
-    return count ? label + ' · ' + formatCount(count) : label;
+    return count && count <= 200 ? label + ' · ' + formatCount(count) : label;
   }
   if (item.w > 0 && item.h > 0) return Math.round(item.w) + '×' + Math.round(item.h);
   return '—';
 }
 
+/** 从文件名提取常见时间戳；无法提取时，纯数字/哈希名回退为"文件日期"（mtime）。 */
+function extractTimestampFromFilename(filename: string): string | null {
+  // Pattern: YYYYMMDD_HHMMSS (e.g., 20230820_141506, Pixiv illust format)
+  const ymdhmsMatch = filename.match(/(?<!\d)(\d{4})(\d{2})(\d{2})[_ ](\d{2})(\d{2})(\d{2})(?!\d)/);
+  if (ymdhmsMatch) {
+    const [, year, month, day, hour, minute] = ymdhmsMatch;
+    const yearNum = parseInt(year, 10);
+    const monthNum = parseInt(month, 10);
+    const dayNum = parseInt(day, 10);
+    const hourNum = parseInt(hour, 10);
+    const minuteNum = parseInt(minute, 10);
+    if (
+      yearNum >= 1990 && yearNum <= 2099 &&
+      monthNum >= 1 && monthNum <= 12 &&
+      dayNum >= 1 && dayNum <= 31 &&
+      hourNum >= 0 && hourNum <= 23 &&
+      minuteNum >= 0 && minuteNum <= 59
+    ) {
+      return `${year}-${month}-${day} ${hour}:${minute}`;
+    }
+  }
+
+  // Pattern: YYYYMMDD (e.g., 20230820 without time)
+  const ymdMatch = filename.match(/(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)/);
+  if (ymdMatch) {
+    const [, year, month, day] = ymdMatch;
+    const yearNum = parseInt(year, 10);
+    const monthNum = parseInt(month, 10);
+    const dayNum = parseInt(day, 10);
+    if (yearNum >= 1990 && yearNum <= 2099 && monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      return `${year}-${month}-${day}`;
+    }
+  }
+
+  // Pattern: YYYY-MM-DD_HH-MM-SS or similar with dashes/colons
+  const dashMatch = filename.match(/(?<!\d)(\d{4})[-/](\d{2})[-/](\d{2})[_ ](\d{2})[:-](\d{2})[:-](\d{2})(?!\d)/);
+  if (dashMatch) {
+    const [, year, month, day, hour, minute] = dashMatch;
+    const yearNum = parseInt(year, 10);
+    const monthNum = parseInt(month, 10);
+    const dayNum = parseInt(day, 10);
+    const hourNum = parseInt(hour, 10);
+    const minuteNum = parseInt(minute, 10);
+    if (
+      yearNum >= 1990 && yearNum <= 2099 &&
+      monthNum >= 1 && monthNum <= 12 &&
+      dayNum >= 1 && dayNum <= 31 &&
+      hourNum >= 0 && hourNum <= 23 &&
+      minuteNum >= 0 && minuteNum <= 59
+    ) {
+      return `${year}-${month}-${day} ${hour}:${minute}`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 卡面标题（DQ-02 方案 A）：纯数字/哈希文件名没有可读语义，
+ * 不再把「文件日期」顶成最大字号主标题（整屏重复日期像文件管理器），
+ * 而是降级为次级 meta 行；标题位留空。
+ */
+function cardTitleOf(item: WallItem): { title: string; meta: string | null } {
+  const base = item.n.replace(/\.[^.]+$/, '');
+  // 先从文件名提取常见时间戳（如 Pixiv illust_106877856_20230820_141506.png）。
+  const tsFromName = extractTimestampFromFilename(base);
+  if (tsFromName) return { title: tsFromName, meta: null };
+  const opaque = /^\d{10,13}$/.test(base) || /^[a-f0-9]{24,}(?:[_-]raw)?$/i.test(base);
+  if (opaque && item.mtime) {
+    return { title: '', meta: `文件日期 ${formatDateTime(item.mtime).slice(0, 10)}` };
+  }
+  if (opaque) return { title: '', meta: null };
+  return { title: displayTitle(item.n), meta: null };
+}
+
+/** 卡片内方向键：把焦点交给几何上最近的同层卡片。 */
+function focusCardNeighbor(event: React.KeyboardEvent<HTMLElement>): boolean {
+  const key = event.key;
+  if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'ArrowUp' && key !== 'ArrowDown') {
+    return false;
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  const current = event.currentTarget;
+  const rect = current.getBoundingClientRect();
+  const centerX = rect.left + rect.width / 2;
+  const centerY = rect.top + rect.height / 2;
+  const tiles = Array.from(document.querySelectorAll<HTMLElement>('.tile'));
+  let best: { tile: HTMLElement; score: number } | null = null;
+
+  for (const tile of tiles) {
+    if (tile === current) continue;
+    const box = tile.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) continue;
+    const tileX = box.left + box.width / 2;
+    const tileY = box.top + box.height / 2;
+    const dx = tileX - centerX;
+    const dy = tileY - centerY;
+    let primary = 0;
+    let secondary = 0;
+    switch (key) {
+      case 'ArrowRight':
+        if (dx <= 4) continue;
+        primary = dx;
+        secondary = Math.abs(dy);
+        break;
+      case 'ArrowLeft':
+        if (dx >= -4) continue;
+        primary = -dx;
+        secondary = Math.abs(dy);
+        break;
+      case 'ArrowDown':
+        if (dy <= 4) continue;
+        primary = dy;
+        secondary = Math.abs(dx);
+        break;
+      case 'ArrowUp':
+        if (dy >= -4) continue;
+        primary = -dy;
+        secondary = Math.abs(dx);
+        break;
+    }
+    const score = primary + secondary * 0.6;
+    if (!best || score < best.score) best = { tile, score };
+  }
+
+  if (!best) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  best.tile.focus({ preventScroll: true });
+  return true;
+}
+
 /**
  * 画布上的一张卡片：绝对定位，标题常驻在左下角（不是 hover 才出现）。
  * 单击选中（内描边高亮）、双击展开全屏由画布统一判定；这里处理右键概要叠层与键盘激活。
- * 标题字号按卡宽分级（world.titleSizeForWidth），最多三行收尾（photo-wall-v3.md:72）。
+ * 标题字号按卡宽分级（world.titleSizeForWidth），最多两行收尾（photo-wall-v3.md §2.2）。
  * memo：相机平移只改 .world transform，卡片 props 不变时必须跳过重渲染。
  */
 export const WallCard = memo(function WallCard({
@@ -87,6 +231,9 @@ export const WallCard = memo(function WallCard({
   enter = false,
   enterDelay = 0,
   tagCounts,
+  excludeTag,
+  tabIndex = 0,
+  onFocusIndex,
   summary = false,
   onCloseSummary,
   onOpen,
@@ -184,7 +331,12 @@ export const WallCard = memo(function WallCard({
   }, [summary]);
   const infoMounted = summary || infoLingering;
 
-  const chip = useMemo(() => chipTextOf(item, tagCounts), [item, tagCounts]);
+  const chip = useMemo(() => chipTextOf(item, tagCounts, excludeTag), [item, tagCounts, excludeTag]);
+  const { title, meta: titleMeta } = cardTitleOf(item);
+  // 可访问名与图片 alt 仍要有意义：无标题时用 meta 兜底。
+  const titleForA11y = title || titleMeta || '未命名作品';
+  const chipLabel = chip === '—' || chip.includes('×') ? '' : chip.split(' · ')[0];
+  const ariaLabel = [titleForA11y, ratingLabel(item.rt), chipLabel].filter(Boolean).join('，');
   const summaryTags = useMemo(
     () =>
       item.tags
@@ -217,6 +369,7 @@ export const WallCard = memo(function WallCard({
       }}
       onContextMenu={handleContextMenu}
       onKeyDown={(event) => {
+        if (focusCardNeighbor(event)) return;
         if (event.key !== 'Enter' && event.key !== ' ') return;
         event.preventDefault();
         // 不让方向键/空格冒到画布去触发平移或页面滚动。
@@ -224,9 +377,10 @@ export const WallCard = memo(function WallCard({
         onOpen(item, index);
       }}
       role="button"
-      tabIndex={0}
-      aria-label={item.n}
-      title={item.n}
+      tabIndex={tabIndex}
+      aria-label={ariaLabel}
+      title={titleForA11y}
+      onFocus={() => onFocusIndex?.(index)}
     >
       {/* 圆角裁切层：卡片本体不裁切，概要遮罩要越过边界铺满最外像素（见样式注释）。 */}
       <div className="tile__media">
@@ -239,7 +393,7 @@ export const WallCard = memo(function WallCard({
             src={spotlight && !spotReady && holdSrc ? holdSrc : sources[tierIndex]}
             srcSet={gridAttrs?.srcSet}
             sizes={gridAttrs?.sizes}
-            alt={item.n}
+            alt={titleForA11y}
             // 画布本身已经把 DOM 限制在视口附近，再叠加浏览器懒加载会因为 .world 的
             // translate 只触发左上角一小撮，其余卡一直是空的。这里全量即时加载。
             loading="eager"
@@ -260,8 +414,9 @@ export const WallCard = memo(function WallCard({
       </span>
 
       <span className="tile__copy">
-        <strong style={{ fontSize: titleSize }}>{displayTitle(item.n)}</strong>
+        {title ? <strong style={{ fontSize: titleSize }}>{title}</strong> : null}
         <small>
+          {titleMeta ? titleMeta + (ratingLabel(item.rt) ? ' · ' : '') : null}
           {ratingLabel(item.rt)}
           {item.st > 0 ? ' · ' + '★'.repeat(Math.min(5, Math.round(item.st))) : ''}
         </small>

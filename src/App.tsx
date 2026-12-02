@@ -29,7 +29,6 @@ import {
   type Route,
   type UiParams,
 } from './lib/router';
-import { INSPECTOR_WIDTH, readLayoutMetrics } from './lib/layout';
 import { appendShuffled, hashString } from './lib/shuffle';
 import { createSource } from './source';
 import {
@@ -177,15 +176,16 @@ export function App() {
   const [spotlightAnchor, setSpotlightAnchor] = useState<{ x: number; y: number } | null>(null);
   /** 被点卡片在点击瞬间的世界矩形：聚焦重排以它为锚，图片不会被搬到固定英雄位。 */
   const [spotlightRect, setSpotlightRect] = useState<Rect | null>(null);
-  const [detailInfoHidden, setDetailInfoHidden] = useState(false);
+  /** 详情页默认沉浸：信息抽屉收起，进页只出图，按需再拉开。 */
+  const [detailInfoHidden, setDetailInfoHidden] = useState(true);
   const [playing, setPlaying] = useState(false);
+  const [immersive, setImmersive] = useState(false);
   const [mono, setMono] = useState(() => parseUiParams(window.location.hash).mono);
   const [matte, setMatte] = useState(() => parseUiParams(window.location.hash).matte);
   /** 搜索索引：首屏不拉；第一次需要搜索时才取，404/未就绪静默退回文件名搜索。 */
   const [searchPhase, setSearchPhase] = useState<SearchIndexPhase>('idle');
   const [searchRecords, setSearchRecords] = useState<ReadonlyMap<string, SearchRecord> | null>(null);
   const searchRequested = useRef(false);
-  const [layout, setLayout] = useState(readLayoutMetrics);
   const [orderSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff));
   const gestureDebug = useMemo(
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('gestures'),
@@ -228,12 +228,6 @@ export function App() {
       setSummaryId(null);
     }
   }, [route.view]);
-
-  useEffect(() => {
-    const onResize = () => setLayout(readLayoutMetrics());
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
 
   // N：单色预览（参考 Harry Atkins 的 Monochrome 模式）。输入框内让行。
   useEffect(() => {
@@ -895,6 +889,12 @@ export function App() {
   useEffect(() => {
     const wasList = previousRoute.current.view !== 'detail';
     const isList = route.view !== 'detail';
+    // 从非详情进入详情（深链、前进/后退）恢复默认信息态；详情内换图保留用户选择。
+    if (wasList && !isList && route.view === 'detail') {
+      // 从列表进入详情：恢复「默认只出图」，信息抽屉按需再开。
+      setDetailInfoHidden(true);
+      setImmersive(false);
+    }
     if (wasList && !isList) {
       scrollMemo.current = window.scrollY;
       window.scrollTo(0, 0);
@@ -1019,32 +1019,25 @@ export function App() {
   const handleOpen = useCallback(
     (item: WallItem, _index: number, origin?: Rect) => {
       setSummaryId(null);
-      setDetailInfoHidden(false);
+      // 默认沉浸：进详情只出图，信息抽屉按需再拉开。
+      setDetailInfoHidden(true);
+      setImmersive(false);
       returnFocusId.current = item.id;
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (origin && !reduced) {
-        // 详情默认带信息检查器：落点跳过 seam + 300px；窄屏是底部 sheet，图仍全宽。
-        const areaX = layout.wide ? layout.seam + INSPECTOR_WIDTH : 0;
-        const target = containRect(
-          item.w,
-          item.h,
-          window.innerWidth - areaX,
-          window.innerHeight,
-          areaX,
-          0,
-        );
+        // 图全宽：展开落点就是整屏 contain，不再为检查器让位。
+        const target = containRect(item.w, item.h, window.innerWidth, window.innerHeight);
         beginExpand();
         flyImage(tierUrl(wall.paths, 't512', item.id), origin, target);
       }
       navigate(detailHref(item.id));
     },
-    [layout, wall.paths],
+    [wall.paths],
   );
 
   const handleDetail = useCallback((id: string) => {
     returnFocusId.current = id;
     setSummaryId(null);
-    setDetailInfoHidden(false);
     // 详情内翻页/放映：replace 当前历史条目，一次后退直接回列表。
     replaceNavigate(detailHref(id));
   }, []);
@@ -1085,12 +1078,27 @@ export function App() {
     if (route.view !== 'detail' && playing) setPlaying(false);
   }, [playing, route.view]);
 
+  useEffect(() => {
+    if (route.view !== 'detail' && immersive) setImmersive(false);
+  }, [immersive, route.view]);
+
+  // 详情没定位到条目（无效深链/加载失败）时没有退出按钮可用，别把导航一起藏掉。
+  useEffect(() => {
+    if (route.view === 'detail' && !detailItem && immersive) setImmersive(false);
+  }, [detailItem, immersive, route.view]);
+
+  // 技术错误只进 console；访客界面保持一句可读提示，避免把数据路径打在 tooltip 里。
+  useEffect(() => {
+    if (wall.error) console.error('[Kanalib] 图片库加载失败：' + wall.error);
+  }, [wall.error]);
+
   const handleTogglePlay = useCallback(() => {
     if (!detailItem) return;
     setPlaying((value) => !value);
   }, [detailItem]);
 
   const handleToggleMatte = useCallback(() => setMatte((value) => !value), []);
+  const handleToggleImmersive = useCallback(() => setImmersive((value) => !value), []);
 
   const handleSpotlight = useCallback(
     (
@@ -1173,12 +1181,12 @@ export function App() {
     wall.loadMore();
   }, [wall.loadMore]);
 
-  // 侧栏功能键：墙页给缩放/回到起点，详情页给返回/翻页，两组互斥。
+  // 侧栏功能键：墙页（含筛选墙）给缩放/回到起点，详情页给返回/翻页，两组互斥。
+  const isWallCanvas = route.view === 'wall' || WALL_VIEWS.has(route.view);
   const canvasOps = useMemo(
     () =>
-      route.view === 'detail'
-        ? null
-        : {
+      isWallCanvas
+        ? {
             onZoomIn: () => wallControls.current?.zoomBy(1.25),
             onZoomOut: () => wallControls.current?.zoomBy(1 / 1.25),
             onZoomReset: () => wallControls.current?.zoomReset(),
@@ -1187,8 +1195,9 @@ export function App() {
               wallControls.current?.goHome();
             },
             homeTitle: infiniteWall ? '回到起点（Home）' : '回到顶部（Home）',
-          },
-    [infiniteWall, route.view],
+          }
+        : null,
+    [infiniteWall, isWallCanvas],
   );
 
   const detailIndex = detailItem ? detailBrowseItems.findIndex((e) => e.id === detailItem.id) : -1;
@@ -1209,8 +1218,10 @@ export function App() {
             hasNext: detailIndex + 1 < detailBrowseItems.length,
             playing,
             matte,
+            immersive,
             onTogglePlay: handleTogglePlay,
             onToggleMatte: handleToggleMatte,
+            onToggleImmersive: handleToggleImmersive,
             onBack: handleBack,
             onPrev: () => {
               const prev = detailBrowseItems[detailIndex - 1];
@@ -1230,7 +1241,9 @@ export function App() {
       handleBack,
       handleDetail,
       handleToggleMatte,
+      handleToggleImmersive,
       handleTogglePlay,
+      immersive,
       matte,
       playing,
     ],
@@ -1268,7 +1281,7 @@ export function App() {
   const emptyHint = queryActive
     ? '清空搜索或换个关键词。'
     : route.view === 'fav'
-      ? '在工作台里收藏图片后再发布。'
+      ? '这个收藏夹还没有公开图片。'
       : route.view === 'rating'
         ? '换个分级或回首页看看。'
         : route.view === 'group'
@@ -1320,7 +1333,22 @@ export function App() {
     : null;
 
   return (
-    <div className={'app' + (inspectorOpen ? ' has-inspector' : '') + (mono ? ' is-mono' : '')}>
+    <div
+      className={
+        'app' +
+        (inspectorOpen ? ' has-inspector' : '') +
+        (detailId ? ' is-detail' : '') +
+        (immersive && detailId ? ' is-immersive' : '') +
+        (mono ? ' is-mono' : '')
+      }
+    >
+      <button
+        type="button"
+        className="skip-link"
+        onClick={() => document.getElementById('wall-main')?.focus()}
+      >
+        跳到图片墙
+      </button>
       <Sidebar
         view={railView}
         onHome={handleHome}
@@ -1348,7 +1376,7 @@ export function App() {
         onToggleMono={() => setMono((value) => !value)}
       />
 
-      <main className="stage">
+      <main className="stage" id="wall-main" tabIndex={-1}>
         {detailId ? (
           detailItem ? (
             <Detail
@@ -1360,11 +1388,13 @@ export function App() {
               originalProxy={wall.capabilities?.original_proxy === true}
               playing={playing}
               matte={matte}
+              immersive={immersive && Boolean(detailId)}
               onBack={handleBack}
               onOpenDetail={handleDetail}
               onToggleInfo={handleToggleInfo}
               onTogglePlay={handleTogglePlay}
               onToggleMatte={handleToggleMatte}
+              onToggleImmersive={handleToggleImmersive}
             />
           ) : detailMissing ? (
             <div className="stage__missing">
@@ -1450,6 +1480,7 @@ export function App() {
           />
         ) : (
           <>
+            {!wallHead ? <h1 className="sr-only">图片墙</h1> : null}
             {wallHead ? (
               <header className="wallhead">
                 <h1 className="wallhead__title">{wallHead.title}</h1>
@@ -1488,6 +1519,7 @@ export function App() {
               worldSeed={orderSeed}
               stableAppend={route.view === 'wall' && sort === 'random' && !queryActive}
               tagCounts={tagCounts}
+              activeTag={route.view === 'tag' ? route.tag : null}
               emptyText={emptyText}
               emptyHint={emptyHint}
               emptyAction={emptyAction}
@@ -1510,7 +1542,7 @@ export function App() {
 
         {wall.error ? (
           <p className="app__error">
-            数据源错误：{wall.error}（数据根 {source.dataRoot}）
+            图片库暂时无法加载，请稍后重试。
           </p>
         ) : null}
       </main>

@@ -1,7 +1,10 @@
 # 依赖与产物
 node_modules/
-dist/
+dist*/
 .vite/
+*.tsbuildinfo
+coverage/
+.eslintcache
 
 # 发布器导出的真实数据（体积大、含私人内容，不入库）
 public/data/
@@ -10,3 +13,14 @@ public/data-*/
 # 本地调试
 *.local
 screenshots/
+
+# 本地环境变量与操作系统垃圾文件
+.env
+.env.*
+!.env.example
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+.vs/

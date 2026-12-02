@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { detailSharpSources, originalUrl, tierUrl } from '../lib/assetUrl';
 import { expanding, expandRevealDelay } from '../lib/expand';
+import { formatDateTime, ratingLabel } from '../lib/format';
+import { heroTitleOf } from '../lib/itemDetail';
 import type { TierPaths, WallItem } from '../source/types';
 import './detail.css';
 
@@ -14,6 +16,10 @@ const NO_ZOOM: ZoomState = { scale: 1, x: 0, y: 0 };
 const MAX_ZOOM = 4;
 const WHEEL_NAV_THRESHOLD = 80;
 const WHEEL_NAV_COOLDOWN = 450;
+/** 静止多久后把图上 chrome 与侧栏一起隐没（ms）；任意输入立即唤回。 */
+const CHROME_IDLE_MS = 3000;
+/** 底部胶卷：以当前图为中心，左右各取几张相邻图，暗示「一条无限胶卷」。 */
+const FILMSTRIP_RADIUS = 3;
 
 /** 详情预加载窗口：正中那张前后各预取几张 t512 占位。 */
 const PRELOAD_RADIUS = 3;
@@ -92,11 +98,14 @@ export interface DetailProps {
   playing: boolean;
   /** 留白视图：图片收进画框，环境层压暗；收起信息时底部出现极简图注。 */
   matte: boolean;
+  /** 沉浸模式：隐藏导航、检查器和图注，只留画面与退出提示。 */
+  immersive: boolean;
   onBack: () => void;
   onOpenDetail: (id: string) => void;
   onToggleInfo: () => void;
   onTogglePlay: () => void;
   onToggleMatte: () => void;
+  onToggleImmersive: () => void;
 }
 
 interface PaneProps {
@@ -438,11 +447,13 @@ export function Detail({
   originalProxy = false,
   playing,
   matte,
+  immersive,
   onBack,
   onOpenDetail,
   onToggleInfo,
   onTogglePlay,
   onToggleMatte,
+  onToggleImmersive,
 }: DetailProps) {
   // 屏幕正中正在展示的那张：滑动动画结束后才提交，连按时以上一次的目标为基准。
   const [center, setCenter] = useState<WallItem>(() => items.find((e) => e.id === item.id) ?? item);
@@ -453,6 +464,8 @@ export function Detail({
   slideRef.current = slide;
   const trackRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLElement | null>(null);
+  const immersiveExitRef = useRef<HTMLButtonElement | null>(null);
+  const wasImmersive = useRef(immersive);
 
   // 打开详情时把焦点从 BODY 接进这张"全屏作品页"：
   // 路由切换会卸载原来的卡片，若不做这一步，键盘与读屏用户会丢掉位置。
@@ -463,6 +476,49 @@ export function Detail({
     const active = document.activeElement;
     if (!active || active === document.body) node.focus({ preventScroll: true });
   }, []);
+
+  // 沉浸会隐藏当前焦点所在的导航；把焦点交给退出按钮，退出后回到详情页本身。
+  useEffect(() => {
+    if (immersive) immersiveExitRef.current?.focus({ preventScroll: true });
+    else if (wasImmersive.current) shellRef.current?.focus({ preventScroll: true });
+    wasImmersive.current = immersive;
+  }, [immersive]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    else void document.documentElement.requestFullscreen().catch(() => undefined);
+  }, []);
+
+  // chrome 自动隐没：静止一段时间后把图上工具栏与侧栏一起淡出，任意输入唤回。
+  // 状态挂到 <html> 而不是 .app：React 重渲染会重写 .app 的 className，把
+  // 直接 DOM 操作加上的 class 抹掉（实测）；html 不在 React 树内，是安全挂点。
+  // 抽屉打开、沉浸模式或用户偏好减少动效时都不启用，避免该看的信息被藏掉。
+  useEffect(() => {
+    if (infoOpen || immersive) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const root = document.documentElement;
+    let timer = 0;
+    const wake = () => {
+      root.classList.remove('is-chrome-idle');
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => root.classList.add('is-chrome-idle'), CHROME_IDLE_MS);
+    };
+    wake();
+    window.addEventListener('pointermove', wake);
+    window.addEventListener('pointerdown', wake);
+    window.addEventListener('wheel', wake, { passive: true });
+    window.addEventListener('keydown', wake);
+    window.addEventListener('touchstart', wake);
+    return () => {
+      window.clearTimeout(timer);
+      root.classList.remove('is-chrome-idle');
+      window.removeEventListener('pointermove', wake);
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('wheel', wake);
+      window.removeEventListener('keydown', wake);
+      window.removeEventListener('touchstart', wake);
+    };
+  }, [infoOpen, immersive, item.id]);
 
   // 邻图预取已并入邻屏本身：邻屏 Pane 挂载时就只拉 t512 占位，
   // 这里再 new Image() 拉同一张只会制造重复请求。
@@ -490,7 +546,7 @@ export function Detail({
     setSlide(null);
   }, []);
 
-  // ←/→/Esc/I。滑动进行中不接新指令。
+  // ←/→/Esc/I/H。滑动进行中不接新指令。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -498,7 +554,15 @@ export function Detail({
       if (target instanceof Element && target.closest('input, textarea, select')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        onBack();
+        // 优先级：先退沉浸 → 再收起信息抽屉 → 最后才返回列表。
+        if (immersive) onToggleImmersive();
+        else if (infoOpen) onToggleInfo();
+        else onBack();
+        return;
+      }
+      if (event.key === 'h' || event.key === 'H') {
+        event.preventDefault();
+        onToggleImmersive();
         return;
       }
       if (event.key === 'i' || event.key === 'I') {
@@ -508,8 +572,7 @@ export function Detail({
       }
       if (event.key === 'f' || event.key === 'F') {
         event.preventDefault();
-        if (document.fullscreenElement) void document.exitFullscreen();
-        else void document.documentElement.requestFullscreen().catch(() => undefined);
+        toggleFullscreen();
         return;
       }
       if (event.key === 'p' || event.key === 'P') {
@@ -534,7 +597,18 @@ export function Detail({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [items, onBack, onOpenDetail, onToggleInfo, onToggleMatte, onTogglePlay]);
+  }, [
+    immersive,
+    infoOpen,
+    items,
+    onBack,
+    onOpenDetail,
+    onToggleImmersive,
+    onToggleInfo,
+    onToggleMatte,
+    onTogglePlay,
+    toggleFullscreen,
+  ]);
 
   // 双击展开的窗口期内先把真实内容蒙住，等克隆图飞到位再露出。
   const [veiled, setVeiled] = useState(() => expanding());
@@ -560,6 +634,15 @@ export function Detail({
   }, [veiled]);
 
   const routeIndex = items.findIndex((entry) => entry.id === item.id);
+
+  // 底部胶卷：以当前图为中心，左右各取几张相邻图，暗示「一条无限胶卷」。
+  const filmstrip =
+    routeIndex < 0
+      ? []
+      : items.slice(
+          Math.max(0, routeIndex - FILMSTRIP_RADIUS),
+          Math.min(items.length, routeIndex + FILMSTRIP_RADIUS + 1),
+        );
 
   // 邻屏（±1）挂载时已经各拉一张 t512；这里只补窗口外围的 ±2/±3。
   // 停留 800ms 后再预取：首屏与邻屏先拿到带宽，连续快速翻页时旧的定时器被清掉，
@@ -607,9 +690,11 @@ export function Detail({
       }
       ref={shellRef}
       tabIndex={-1}
-      role="dialog"
-      aria-label={`图片详情：${item.n}`}
+      aria-labelledby="detail-title"
     >
+      <h1 className="sr-only" id="detail-title">
+        图片详情：{heroTitleOf(item)}
+      </h1>
       {/* 环境层：同一张图的低分辨率副本，模糊 + 缓漂移，给 contain 留下的黑边一点空气。 */}
       <div
         className="view__ambient"
@@ -637,11 +722,125 @@ export function Detail({
       </div>
       <div className="view__scrim" aria-hidden="true" />
       {playing ? <div className="view__playbar" key={item.id} aria-hidden="true" /> : null}
-      {matte && !infoOpen ? (
-        <div className="view__caption" key={item.id} aria-hidden="true">
-          <span className="view__caption-name">{item.n}</span>
-          <span>{Math.round(item.w)} × {Math.round(item.h)}</span>
+
+      {/* 左下 Hero 图注：角色 · 作品 作主标题，尺寸/分级/日期退成一行小字。 */}
+      <div className="view__caption view__chrome" key={item.id}>
+        <span className="view__caption-name">{heroTitleOf(item)}</span>
+        <span className="view__caption-meta">
+          {Math.round(item.w)} × {Math.round(item.h)}
+          <span className="view__caption-sep" aria-hidden="true">·</span>
+          {ratingLabel(item.rt)}
+          <span className="view__caption-sep" aria-hidden="true">·</span>
+          {formatDateTime(item.mtime).slice(0, 10)}
+        </span>
+      </div>
+
+      {/* 右上浮动工具 pill：信息 / 全屏 / 关闭。抽屉打开时让位给抽屉。 */}
+      <div className="view__topbar view__chrome" role="group" aria-label="详情工具">
+        <button
+          type="button"
+          className={'view__tool' + (infoOpen ? ' is-on' : '')}
+          onClick={onToggleInfo}
+          title="信息（I）"
+          aria-label={infoOpen ? '收起信息（I）' : '显示信息（I）'}
+          aria-pressed={infoOpen}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11.5v5" />
+            <path d="M12 7.8h.01" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className="view__tool"
+          onClick={toggleFullscreen}
+          title="全屏（F）"
+          aria-label="全屏（F）"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9" />
+            <path d="M20 9V5.5A1.5 1.5 0 0 0 18.5 4H15" />
+            <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20H9" />
+            <path d="M20 15v3.5A1.5 1.5 0 0 1 18.5 20H15" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className="view__tool view__tool--close"
+          onClick={onBack}
+          title="返回列表（Esc）"
+          aria-label="返回列表（Esc）"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+            <path d="M6 6l12 12" />
+            <path d="M18 6 6 18" />
+          </svg>
+        </button>
+      </div>
+
+      {/* 左右边缘翻页热区：半透明箭头，鼠标靠近才显形。 */}
+      <button
+        type="button"
+        className="view__edge view__edge--prev view__chrome"
+        onClick={() => navigateDir(-1)}
+        disabled={routeIndex <= 0}
+        title="上一张（←）"
+        aria-label="上一张（←）"
+      >
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m15 5-7 7 7 7" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        className="view__edge view__edge--next view__chrome"
+        onClick={() => navigateDir(1)}
+        disabled={routeIndex < 0 || routeIndex + 1 >= items.length}
+        title="下一张（→）"
+        aria-label="下一张（→）"
+      >
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m9 5 7 7-7 7" />
+        </svg>
+      </button>
+
+      {/* 底部胶卷：相邻若干张，当前高亮，点一下即换图。 */}
+      {filmstrip.length > 1 ? (
+        <div className="view__filmstrip view__chrome" role="group" aria-label="相邻图片">
+          {filmstrip.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              className={'view__filmstrip-item' + (entry.id === item.id ? ' is-current' : '')}
+              onClick={() => onOpenDetail(entry.id)}
+              title={heroTitleOf(entry)}
+              aria-label={heroTitleOf(entry)}
+              aria-current={entry.id === item.id ? 'true' : undefined}
+            >
+              <img
+                src={tierUrl(paths, 't256', entry.id)}
+                alt=""
+                decoding="async"
+                loading="lazy"
+                fetchPriority="low"
+              />
+            </button>
+          ))}
         </div>
+      ) : null}
+
+      {immersive ? (
+        <button
+          type="button"
+          className="view__immersive-exit"
+          ref={immersiveExitRef}
+          onClick={onToggleImmersive}
+          aria-keyshortcuts="H Escape"
+          title="按 H 或 Esc 退出沉浸模式"
+        >
+          沉浸模式 · 退出
+        </button>
       ) : null}
     </article>
   );

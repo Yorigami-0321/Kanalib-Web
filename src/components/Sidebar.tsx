@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { formatCount } from '../lib/format';
 import './sidebar.css';
 import { Inspector, type InspectorProps } from './Inspector';
@@ -10,6 +10,26 @@ export type SortMode = 'random' | 'time' | 'name' | 'stars';
 
 type PanelId = 'search' | 'sort' | 'about';
 const RAIL_COLLAPSED_KEY = 'kanalib.rail.collapsed';
+const RECENT_SEARCH_KEY = 'kanalib.search.recent';
+const RECENT_SEARCH_LIMIT = 4;
+const SORT_MODES: readonly [SortMode, string][] = [
+  ['random', '随机（每次打开重排）'],
+  ['time', '发布时间（新→旧）'],
+  ['name', '文件名'],
+  ['stars', '星级（高→低）'],
+];
+
+function readRecentSearches(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) ?? '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+      .slice(0, RECENT_SEARCH_LIMIT);
+  } catch {
+    return [];
+  }
+}
 const ICON_WORKS = (
   <Icon>
     <rect x="3.5" y="4.5" width="17" height="15" rx="1.5" />
@@ -38,7 +58,7 @@ const ICON_SUBSCRIPTION = (
   </Icon>
 );
 
-function Icon({ children, size = 15 }: { children: ReactNode; size?: number }) {
+function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
   return (
     <svg
       width={size}
@@ -109,6 +129,15 @@ const ICON_INFO = (
     <circle cx="12" cy="12" r="9.5" />
     <path d="M12 16.5v-4.5" />
     <path d="M12 7.8h.01" />
+  </Icon>
+);
+
+/** ≤760 底部条收尾入口：窄屏放不下的导航与工具收进「更多」浮层。 */
+const ICON_MORE = (
+  <Icon>
+    <circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none" />
   </Icon>
 );
 
@@ -224,11 +253,13 @@ export interface DetailOps {
   hasNext: boolean;
   playing: boolean;
   matte: boolean;
+  immersive: boolean;
   onBack: () => void;
   onPrev: () => void;
   onNext: () => void;
   onTogglePlay: () => void;
   onToggleMatte: () => void;
+  onToggleImmersive: () => void;
 }
 
 export interface SidebarProps {
@@ -301,9 +332,32 @@ export function Sidebar({
       return false;
     }
   });
+  const [recentSearches, setRecentSearches] = useState<string[]>(readRecentSearches);
+  const rememberSearch = useCallback((query: string) => {
+    const value = query.trim();
+    if (!value) return;
+    setRecentSearches((prev) => {
+      const next = [value, ...prev.filter((entry) => entry !== value)].slice(
+        0,
+        RECENT_SEARCH_LIMIT,
+      );
+      try {
+        localStorage.setItem(RECENT_SEARCH_KEY, JSON.stringify(next));
+      } catch {
+        /* localStorage 不可用时只在本次会话保留 */
+      }
+      return next;
+    });
+  }, []);
   const panelRef = useRef<HTMLDivElement | null>(null);
   /** 打开面板的按钮：关闭后把焦点还回去（P2-2）。 */
   const panelTriggerRef = useRef<HTMLElement | null>(null);
+  /** 路由切换关闭面板时不把焦点还给旧页面的触发按钮。 */
+  const suppressPanelFocusRef = useRef(false);
+  /** ≤760 底部条的「更多」浮层：键盘可开可关，Tab 在层内环回。 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
 
   // 检查器退出动画：prop 变 null 后保留最后一份内容 200ms 播离场，
   // 而不是直接卸载（动画衔接，反馈问题 6）。
@@ -325,6 +379,7 @@ export function Sidebar({
     return () => window.clearTimeout(timer);
   }, [inspectorPresent]);
   const inspectorShown = inspector ?? (inspectorLeaving ? lastInspector.current : null);
+  const sortLabel = SORT_MODES.find(([mode]) => mode === sort)?.[1] ?? SORT_MODES[0][1];
 
   useEffect(() => {
     if (!panel) return;
@@ -335,7 +390,10 @@ export function Sidebar({
       setPanel(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPanel(null);
+      if (event.key !== 'Escape') return;
+      // 面板吃掉这次 Esc：详情页也监听 window，不能让它顺手退出详情。
+      event.stopPropagation();
+      setPanel(null);
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -346,7 +404,10 @@ export function Sidebar({
   }, [panel]);
 
   useEffect(() => {
-    setPanel(null);
+    setPanel((current) => {
+      if (current) suppressPanelFocusRef.current = true;
+      return null;
+    });
   }, [view]);
 
   useEffect(() => {
@@ -371,6 +432,22 @@ export function Sidebar({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const commandK = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k';
+      const slash = event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey;
+      if (!commandK && !slash) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      event.preventDefault();
+      panelTriggerRef.current = null;
+      setPanel('search');
+      onSearchIntent?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onSearchIntent]);
+
   // P2-2：role="dialog" 要配焦点管理——打开时把焦点送进面板（搜索框自己 autoFocus），
   // 关闭/切换后还给触发按钮，而不是只挂一个 aria-expanded 就完事。
   useEffect(() => {
@@ -385,7 +462,9 @@ export function Sidebar({
     return () => {
       const trigger = panelTriggerRef.current;
       panelTriggerRef.current = null;
-      trigger?.focus();
+      const shouldRestore = !suppressPanelFocusRef.current;
+      suppressPanelFocusRef.current = false;
+      if (shouldRestore) trigger?.focus();
     };
   }, [panel]);
 
@@ -397,6 +476,57 @@ export function Sidebar({
     panelTriggerRef.current = trigger;
     setPanel(id);
   };
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (moreRef.current && target && moreRef.current.contains(target)) return;
+      if (moreBtnRef.current && target && moreBtnRef.current.contains(target)) return;
+      setMoreOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        // 吃掉这次 Esc：详情页也监听 window，不能让它顺手退出详情。
+        event.stopPropagation();
+        setMoreOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const node = moreRef.current;
+      if (!node) return;
+      const items = Array.from(
+        node.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((item) => item.getClientRects().length > 0);
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    const first = Array.from(
+      moreRef.current?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? [],
+    ).find((item) => item.getClientRects().length > 0);
+    first?.focus({ preventScroll: true });
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+      moreBtnRef.current?.focus({ preventScroll: true });
+    };
+  }, [moreOpen]);
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [view]);
 
   return (
     <>
@@ -434,9 +564,10 @@ export function Sidebar({
           <p className="rail__group">浏览</p>
           <button
             type="button"
-            className={'seam__tab' + (view === 'home' ? ' is-on' : '')}
+            className={'seam__tab rail__primary' + (view === 'home' ? ' is-on' : '')}
             onClick={onHome}
             title="首页"
+            aria-label="首页"
             aria-current={view === 'home' ? 'page' : undefined}
           >
             {ICON_HOME}
@@ -444,9 +575,10 @@ export function Sidebar({
           </button>
           <button
             type="button"
-            className={'seam__tab' + (view === 'tags' || view === 'tag' ? ' is-on' : '')}
+            className={'seam__tab rail__primary' + (view === 'tags' || view === 'tag' ? ' is-on' : '')}
             onClick={onTags}
             title="标签"
+            aria-label="标签"
             aria-current={view === 'tags' || view === 'tag' ? 'page' : undefined}
           >
             {ICON_TAG}
@@ -454,9 +586,10 @@ export function Sidebar({
           </button>
           <button
             type="button"
-            className={'seam__tab' + (view === 'favs' || view === 'fav' ? ' is-on' : '')}
+            className={'seam__tab rail__primary' + (view === 'favs' || view === 'fav' ? ' is-on' : '')}
             onClick={onFavs}
             title="收藏"
+            aria-label="收藏"
             aria-current={view === 'favs' || view === 'fav' ? 'page' : undefined}
           >
             {ICON_HEART}
@@ -464,9 +597,10 @@ export function Sidebar({
           </button>
           <button
             type="button"
-            className={'seam__tab' + (view === 'ratings' || view === 'rating' ? ' is-on' : '')}
+            className={'seam__tab rail__primary' + (view === 'ratings' || view === 'rating' ? ' is-on' : '')}
             onClick={onRatings}
             title="分级"
+            aria-label="分级"
             aria-current={view === 'ratings' || view === 'rating' ? 'page' : undefined}
           >
             {ICON_SHIELD}
@@ -474,9 +608,10 @@ export function Sidebar({
           </button>
           <button
             type="button"
-            className={'seam__tab' + (view === 'groups' || view === 'group' ? ' is-on' : '')}
+            className={'seam__tab rail__primary' + (view === 'groups' || view === 'group' ? ' is-on' : '')}
             onClick={onGroups}
             title="分组"
+            aria-label="分组"
             aria-current={view === 'groups' || view === 'group' ? 'page' : undefined}
           >
             {ICON_FOLDER}
@@ -486,19 +621,19 @@ export function Sidebar({
           <p className="rail__group rail__group--deferred" hidden>
             整理
           </p>
-          <button type="button" className="seam__tab rail__entry--deferred" hidden title="作品">
+          <button type="button" className="seam__tab rail__entry--deferred" hidden title="作品" aria-label="作品">
             {ICON_WORKS}
             <span className="seam__label">作品</span>
           </button>
-          <button type="button" className="seam__tab rail__entry--deferred" hidden title="作者">
+          <button type="button" className="seam__tab rail__entry--deferred" hidden title="作者" aria-label="作者">
             {ICON_AUTHOR}
             <span className="seam__label">作者</span>
           </button>
-          <button type="button" className="seam__tab rail__entry--deferred" hidden title="收藏夹">
+          <button type="button" className="seam__tab rail__entry--deferred" hidden title="收藏夹" aria-label="收藏夹">
             {ICON_COLLECTION}
             <span className="seam__label">收藏夹</span>
           </button>
-          <button type="button" className="seam__tab rail__entry--deferred" hidden title="订阅">
+          <button type="button" className="seam__tab rail__entry--deferred" hidden title="订阅" aria-label="订阅">
             {ICON_SUBSCRIPTION}
             <span className="seam__label">订阅</span>
           </button>
@@ -506,24 +641,27 @@ export function Sidebar({
           <p className="rail__group">工具</p>
           <button
             type="button"
-            className={'seam__tab' + (panel === 'search' || filters.query.trim() ? ' is-on' : '')}
+            className={'seam__tab rail__secondary' + (panel === 'search' || filters.query.trim() ? ' is-on' : '')}
             id="seam-panel-trigger-search"
             aria-expanded={panel === 'search'}
             aria-controls={panel === 'search' ? 'seam-panel' : undefined}
             onClick={(event) => openPanel('search', event.currentTarget)}
-            title="搜索"
+            aria-keyshortcuts="Control+K"
+            title="搜索（/ 或 Ctrl+K）"
+            aria-label="搜索（/ 或 Ctrl+K）"
           >
             {ICON_SEARCH}
             <span className="seam__label">搜索</span>
           </button>
           <button
             type="button"
-            className={'seam__tab' + (panel === 'sort' || sort !== 'random' ? ' is-on' : '')}
+            className={'seam__tab rail__secondary' + (panel === 'sort' || sort !== 'random' ? ' is-on' : '')}
             id="seam-panel-trigger-sort"
             aria-expanded={panel === 'sort'}
             aria-controls={panel === 'sort' ? 'seam-panel' : undefined}
             onClick={(event) => openPanel('sort', event.currentTarget)}
-            title="排序"
+            title={'排序（当前：' + sortLabel + '）'}
+            aria-label="排序"
           >
             {ICON_SORT}
             <span className="seam__label">排序</span>
@@ -534,16 +672,16 @@ export function Sidebar({
             墙页给缩放/回到起点，详情页给返回/翻页——两组互斥，高度不叠加。 */}
         {canvas ? (
           <div className="seam__ops" role="group" aria-label="视图操作">
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomOut} title="缩小">
+            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomOut} title="缩小" aria-label="缩小">
               {ICON_MINUS}
             </button>
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomIn} title="放大">
+            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomIn} title="放大" aria-label="放大">
               {ICON_PLUS}
             </button>
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomReset} title="缩放复位（100%）">
+            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomReset} title="缩放复位（100%）" aria-label="缩放复位（100%）">
               {ICON_FIT}
             </button>
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onHome} title={canvas.homeTitle}>
+            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onHome} title={canvas.homeTitle} aria-label={canvas.homeTitle}>
               {ICON_CROSSHAIR}
             </button>
           </div>
@@ -551,7 +689,7 @@ export function Sidebar({
 
         {detail ? (
           <div className="seam__ops seam__ops--detail" role="group" aria-label="详情操作">
-            <button type="button" className="seam__tab seam__tab--icon" onClick={detail.onBack} title="返回（Esc）">
+            <button type="button" className="seam__tab seam__tab--icon" onClick={detail.onBack} title="返回（Esc）" aria-label="返回（Esc）">
               {ICON_BACK}
             </button>
             <button
@@ -560,6 +698,7 @@ export function Sidebar({
               onClick={detail.onPrev}
               disabled={!detail.hasPrev}
               title="上一张（←）"
+              aria-label="上一张（←）"
             >
               {ICON_PREV}
             </button>
@@ -569,6 +708,7 @@ export function Sidebar({
               onClick={detail.onNext}
               disabled={!detail.hasNext}
               title="下一张（→）"
+              aria-label="下一张（→）"
             >
               {ICON_NEXT}
             </button>
@@ -578,6 +718,7 @@ export function Sidebar({
                 className={'seam__tab seam__tab--icon' + (detailInfoHidden ? '' : ' is-on')}
                 onClick={onToggleInfo}
                 title={detailInfoHidden ? '显示信息（I）' : '收起信息（I）'}
+                aria-label={detailInfoHidden ? '显示信息（I）' : '收起信息（I）'}
               >
                 {ICON_INFO}
               </button>
@@ -587,6 +728,7 @@ export function Sidebar({
               className={'seam__tab seam__tab--icon' + (detail.playing ? ' is-on' : '')}
               onClick={detail.onTogglePlay}
               title={detail.playing ? '暂停放映（P）' : '自动放映（P）'}
+              aria-label={detail.playing ? '暂停放映（P）' : '自动放映（P）'}
               aria-pressed={detail.playing}
             >
               {detail.playing ? ICON_PAUSE : ICON_PLAY}
@@ -596,9 +738,21 @@ export function Sidebar({
               className={'seam__tab seam__tab--icon' + (detail.matte ? ' is-on' : '')}
               onClick={detail.onToggleMatte}
               title={detail.matte ? '沉浸视图（M）' : '留白视图（M）'}
+              aria-label={detail.matte ? '沉浸视图（M）' : '留白视图（M）'}
               aria-pressed={detail.matte}
             >
               {ICON_MATTE}
+            </button>
+            <button
+              type="button"
+              className={'seam__tab seam__tab--icon' + (detail.immersive ? ' is-on' : '')}
+              onClick={detail.onToggleImmersive}
+              title={detail.immersive ? '退出沉浸模式（H / Esc）' : '沉浸模式（H）'}
+              aria-label={detail.immersive ? '退出沉浸模式（H / Esc）' : '沉浸模式（H）'}
+              aria-pressed={detail.immersive}
+              aria-keyshortcuts="H"
+            >
+              {ICON_FIT}
             </button>
             <span className="seam__count">
               {String(detail.index + 1).padStart(2, '0')} / {formatCount(detail.total)}
@@ -617,6 +771,7 @@ export function Sidebar({
               onClick={onToggleMono}
               aria-pressed={mono}
               title={mono ? '恢复彩色（N）' : '单色预览（N）'}
+              aria-label={mono ? '恢复彩色（N）' : '单色预览（N）'}
             >
               {ICON_MONO}
             </button>
@@ -628,12 +783,232 @@ export function Sidebar({
               aria-controls={panel === 'about' ? 'seam-panel' : undefined}
               onClick={(event) => openPanel('about', event.currentTarget)}
               title="关于"
+              aria-label="关于"
             >
               {ICON_INFO}
             </button>
           </div>
         </div>
+
+        {/* ≤760 底部条：计数/单色/关于（≤560 再加工具与视图操作）收进「更多」浮层。
+            宽屏不显示，DOM 常驻也不会影响 Tab 顺序（display:none 不可聚焦）。 */}
+        <div className="rail__more">
+          <button
+            type="button"
+            ref={moreBtnRef}
+            className={'seam__tab rail__more-btn' + (moreOpen ? ' is-on' : '')}
+            onClick={() => setMoreOpen((open) => !open)}
+            aria-expanded={moreOpen}
+            aria-controls={moreOpen ? 'rail-more' : undefined}
+            title="更多"
+            aria-label="更多"
+          >
+            {ICON_MORE}
+            <span className="seam__label">更多</span>
+          </button>
+        </div>
       </nav>
+
+      {/* 浮层必须挂在 nav 之外：`.seam.rail` 有 backdrop-filter，会给 fixed 子元素
+          重新建立包含块，再加上底栏的 overflow 裁切，浮层会被压回底栏里。 */}
+      {moreOpen ? (
+            <div
+              id="rail-more"
+              className="rail__more-sheet"
+              role="dialog"
+              aria-label="更多导航"
+              ref={moreRef}
+            >
+              <div className="rail__more-extra">
+                <p className="rail__more-title">工具</p>
+                <div className="rail__more-grid">
+                  <button
+                    type="button"
+                    className={'seam__tab rail__more-item' + (panel === 'search' || filters.query.trim() ? ' is-on' : '')}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openPanel('search');
+                    }}
+                    title="搜索（/ 或 Ctrl+K）"
+                    aria-label="搜索（/ 或 Ctrl+K）"
+                  >
+                    {ICON_SEARCH}
+                    <span className="seam__label">搜索</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={'seam__tab rail__more-item' + (panel === 'sort' || sort !== 'random' ? ' is-on' : '')}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openPanel('sort');
+                    }}
+                    title={'排序（当前：' + sortLabel + '）'}
+                    aria-label="排序"
+                  >
+                    {ICON_SORT}
+                    <span className="seam__label">排序</span>
+                  </button>
+                </div>
+              </div>
+
+              {canvas ? (
+                <div className="rail__more-extra">
+                  <p className="rail__more-title">视图</p>
+                  <div className="rail__more-grid">
+                    <button type="button" className="seam__tab rail__more-item" onClick={canvas.onZoomOut} title="缩小" aria-label="缩小">
+                      {ICON_MINUS}
+                      <span className="seam__label">缩小</span>
+                    </button>
+                    <button type="button" className="seam__tab rail__more-item" onClick={canvas.onZoomIn} title="放大" aria-label="放大">
+                      {ICON_PLUS}
+                      <span className="seam__label">放大</span>
+                    </button>
+                    <button type="button" className="seam__tab rail__more-item" onClick={canvas.onZoomReset} title="缩放复位（100%）" aria-label="缩放复位（100%）">
+                      {ICON_FIT}
+                      <span className="seam__label">复位</span>
+                    </button>
+                    <button type="button" className="seam__tab rail__more-item" onClick={canvas.onHome} title={canvas.homeTitle} aria-label={canvas.homeTitle}>
+                      {ICON_CROSSHAIR}
+                      <span className="seam__label">回起点</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {detail ? (
+                <div className="rail__more-extra">
+                  <p className="rail__more-title">详情</p>
+                  <div className="rail__more-grid">
+                    <button
+                      type="button"
+                      className="seam__tab rail__more-item"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        detail.onBack();
+                      }}
+                      title="返回（Esc）"
+                      aria-label="返回（Esc）"
+                    >
+                      {ICON_BACK}
+                      <span className="seam__label">返回</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="seam__tab rail__more-item"
+                      onClick={detail.onPrev}
+                      disabled={!detail.hasPrev}
+                      title="上一张（←）"
+                      aria-label="上一张（←）"
+                    >
+                      {ICON_PREV}
+                      <span className="seam__label">上一张</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="seam__tab rail__more-item"
+                      onClick={detail.onNext}
+                      disabled={!detail.hasNext}
+                      title="下一张（→）"
+                      aria-label="下一张（→）"
+                    >
+                      {ICON_NEXT}
+                      <span className="seam__label">下一张</span>
+                    </button>
+                    {detailInfoHidden !== undefined && onToggleInfo ? (
+                      <button
+                        type="button"
+                        className={'seam__tab rail__more-item' + (detailInfoHidden ? '' : ' is-on')}
+                        onClick={onToggleInfo}
+                        title={detailInfoHidden ? '显示信息（I）' : '收起信息（I）'}
+                        aria-label={detailInfoHidden ? '显示信息（I）' : '收起信息（I）'}
+                      >
+                        {ICON_INFO}
+                        <span className="seam__label">信息</span>
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={'seam__tab rail__more-item' + (detail.playing ? ' is-on' : '')}
+                      onClick={detail.onTogglePlay}
+                      title={detail.playing ? '暂停放映（P）' : '自动放映（P）'}
+                      aria-label={detail.playing ? '暂停放映（P）' : '自动放映（P）'}
+                      aria-pressed={detail.playing}
+                    >
+                      {detail.playing ? ICON_PAUSE : ICON_PLAY}
+                      <span className="seam__label">放映</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={'seam__tab rail__more-item' + (detail.matte ? ' is-on' : '')}
+                      onClick={detail.onToggleMatte}
+                      title={detail.matte ? '沉浸视图（M）' : '留白视图（M）'}
+                      aria-label={detail.matte ? '沉浸视图（M）' : '留白视图（M）'}
+                      aria-pressed={detail.matte}
+                    >
+                      {ICON_MATTE}
+                      <span className="seam__label">留白</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={'seam__tab rail__more-item' + (detail.immersive ? ' is-on' : '')}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        detail.onToggleImmersive();
+                      }}
+                      title={detail.immersive ? '退出沉浸模式（H / Esc）' : '沉浸模式（H）'}
+                      aria-label={detail.immersive ? '退出沉浸模式（H / Esc）' : '沉浸模式（H）'}
+                      aria-pressed={detail.immersive}
+                    >
+                      {ICON_FIT}
+                      <span className="seam__label">沉浸</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="rail__more-foot">
+                <span className="rail__more-count">
+                  {detail
+                    ? `${String(detail.index + 1).padStart(2, '0')} / ${formatCount(detail.total)}`
+                    : `${formatCount(loaded)} / ${formatCount(total)}`}
+                </span>
+                <div className="rail__more-grid">
+                  <button
+                    type="button"
+                    className={'seam__tab rail__more-item' + (mono ? ' is-on' : '')}
+                    onClick={onToggleMono}
+                    aria-pressed={mono}
+                    title={mono ? '恢复彩色（N）' : '单色预览（N）'}
+                    aria-label={mono ? '恢复彩色（N）' : '单色预览（N）'}
+                  >
+                    {ICON_MONO}
+                    <span className="seam__label">单色</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={'seam__tab rail__more-item' + (panel === 'about' ? ' is-on' : '')}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openPanel('about');
+                    }}
+                    title="关于"
+                    aria-label="关于"
+                  >
+                    {ICON_INFO}
+                    <span className="seam__label">关于</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+      ) : null}
+
+      {panel ? (
+        <div
+          className="panel__scrim"
+          onClick={() => setPanel(null)}
+          aria-hidden="true"
+        />
+      ) : null}
 
       {panel ? (
         <div
@@ -656,22 +1031,64 @@ export function Sidebar({
                   autoFocus
                   onFocus={onSearchIntent}
                   onChange={(event) => onFilters({ ...filters, query: event.target.value })}
+                  onKeyDown={(event) => {
+                    // 中文输入法用 Enter 选词时不要提交/关闭面板。
+                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                    event.preventDefault();
+                    rememberSearch(filters.query);
+                    setPanel(null);
+                  }}
                 />
               </label>
-              <p className="panel__hint">
+              <p className="panel__hint panel__hint--count" aria-live="polite">
                 {filters.query.trim()
-                  ? searchPhase === 'ready'
-                    ? '名称 / 标签 / 分组 / 分级均参与；空格 AND，-词 排除，tag: 限定'
-                    : searchPhase === 'loading'
-                      ? '先按文件名过滤，搜索索引加载中…'
-                      : searchPhase === 'unavailable'
-                        ? '已按文件名过滤（搜索索引不可用）'
-                        : '已按文件名过滤'
-                  : '空格分隔多个词，-词 排除，tag:标签 限定'}
+                  ? `找到 ${formatCount(shown)} 张`
+                  : `全部 ${formatCount(total)} 张`}
               </p>
+              <p className="panel__hint">
+                {searchPhase === 'loading'
+                  ? '搜索索引加载中，先按文件名过滤…'
+                  : searchPhase === 'unavailable'
+                    ? '搜索索引不可用，当前按文件名过滤。'
+                    : '名称、标签、分组、分级均参与。'}
+              </p>
+              <details className="panel__syntax">
+                <summary>高级语法</summary>
+                <p>空格分隔多个词，-词 排除，tag:标签 限定。</p>
+              </details>
+              {!filters.query.trim() && recentSearches.length > 0 ? (
+                <div className="panel__recent">
+                  <p className="panel__hint panel__recent-title">最近搜索</p>
+                  <div className="panel__chips">
+                    {recentSearches.map((entry) => (
+                      <button
+                        key={entry}
+                        type="button"
+                        className="panel__chip"
+                        onClick={() => {
+                          onFilters({ ...filters, query: entry });
+                          rememberSearch(entry);
+                        }}
+                      >
+                        {entry}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
               <div className="panel__actions">
                 <button type="button" className="ghost" onClick={() => onFilters({ ...filters, query: '' })}>
                   清空
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    rememberSearch(filters.query);
+                    setPanel(null);
+                  }}
+                >
+                  查看结果
                 </button>
               </div>
             </>
@@ -680,20 +1097,19 @@ export function Sidebar({
           {panel === 'sort' ? (
             <>
               <p className="panel__title">排序</p>
+              <p className="panel__hint" style={{ marginTop: 0 }}>
+                当前：{sortLabel}
+              </p>
               <div className="list">
-                {(
-                  [
-                    ['random', '随机（每次打开重排）'],
-                    ['time', '发布时间（新→旧）'],
-                    ['name', '文件名'],
-                    ['stars', '星级（高→低）'],
-                  ] as [SortMode, string][]
-                ).map(([mode, label]) => (
+                {SORT_MODES.map(([mode, label]) => (
                   <button
                     key={mode}
                     type="button"
                     className={'list__row' + (sort === mode ? ' is-on' : '')}
-                    onClick={() => onSort(mode)}
+                    onClick={() => {
+                      onSort(mode);
+                      setPanel(null);
+                    }}
                   >
                     <span className="mark" />
                     <span className="list__text">{label}</span>
@@ -735,7 +1151,15 @@ export function Sidebar({
                 <dd>回到起点 · 缩放</dd>
               </dl>
               <div className="panel__actions">
-                <button type="button" className="ghost" onClick={() => onFilters({ ...EMPTY_FILTERS })}>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    onFilters({ ...EMPTY_FILTERS });
+                    onSort('random');
+                    setPanel(null);
+                  }}
+                >
                   清除全部筛选
                 </button>
               </div>

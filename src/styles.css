@@ -12,8 +12,27 @@
   --surface: #0c0c0c;
   --ink: #f7f4ee;
   --ink-soft: color-mix(in srgb, #f7f4ee 55%, transparent);
-  --hairline: rgba(247, 244, 238, 0.08);
+  --hairline: color-mix(in srgb, var(--ink) 8%, transparent);
   --accent: #8f8f92;
+  /* 语义色：面板升层、状态点、文字三档。新增代码只从这里取。 */
+  --surface-raised: color-mix(in srgb, var(--bg) 92%, var(--ink));
+  --state: var(--accent);
+  --ink-mute: color-mix(in srgb, var(--ink) 62%, transparent);
+  --ink-dim: color-mix(in srgb, var(--ink) 72%, transparent);
+  /* 字体层级（v3 §2.2）：13 / 15 / 20 / display；micro 只给角标与分组标题。
+     clamp(28px,3vw,44px) 只给详情标题；10px 只给 ≤560 底部条（F-087 §2.2）。 */
+  --fs-micro: 11px;
+  --fs-body: 13px;
+  --fs-lead: 15px;
+  --fs-title: 20px;
+  --fs-display: clamp(22px, 2vw, 36px);
+  --fs-display-lg: clamp(28px, 3vw, 44px);
+  --fs-nav-compact: 10px;
+  /* 圆角档：0 / 8 / 12 / 全圆。 */
+  --r-0: 0;
+  --r-8: 8px;
+  --r-12: 12px;
+  --r-full: 999px;
   --rail-w: 208px;
   --seam-w: var(--rail-w);
   --seam-h: 0px;
@@ -46,7 +65,7 @@ body {
   background-attachment: fixed;
   color: var(--ink);
   font-family: Inter, 'Segoe UI', var(--cjk);
-  font-size: 13px;
+  font-size: var(--fs-body);
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
@@ -89,7 +108,7 @@ body::after {
 
 ::-webkit-scrollbar-thumb {
   background: #3f3f46;
-  border-radius: 4px;
+  border-radius: var(--r-0);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -118,20 +137,149 @@ a {
   outline-offset: 2px;
 }
 
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  padding: 8px 12px;
+  border-radius: var(--r-8);
+  color: var(--bg);
+  background: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: 700;
+  transform: translateY(-160%);
+  transition: transform 160ms var(--ease);
+}
+
+.skip-link:focus-visible {
+  outline-color: var(--ink);
+  transform: translateY(0);
+}
+
+.stage:focus {
+  outline: none;
+}
+
 .app {
   position: relative;
   z-index: 3;
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
-/* 信息检查器展开时，详情 stage 让出 seam + 300px；窄屏是底部 sheet，不占水平空间。 */
-.app.has-inspector {
-  --inspector-w: 300px;
+/* 信息抽屉是覆盖层，不再推挤 stage：旧的 --inspector-w 让位逻辑已移除。 */
+
+/* 沉浸模式（H）：导航、抽屉、图上 chrome 全部退场，画面自己占满视口。
+   保留一个低对比的退出按钮，鼠标、触屏和键盘都能回来。 */
+
+/* chrome 自动隐没：详情页静止时侧栏与图上工具栏一起淡出，任意输入唤回。
+   状态由 Detail 挂在 <html> 上（React 会重写 .app 的 className）。 */
+html.is-chrome-idle .seam.rail {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app.is-detail .seam.rail {
+  transition:
+    background-color 240ms var(--ease),
+    opacity 220ms var(--ease),
+    transform 220ms var(--ease),
+    visibility 0s linear 0s;
+}
+
+.app.is-immersive .seam.rail {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(-100%);
+  transition:
+    background-color 240ms var(--ease),
+    opacity 180ms var(--ease),
+    transform 220ms var(--ease),
+    visibility 0s linear 220ms;
+}
+
+.app.is-detail .inspector {
+  transition:
+    opacity 200ms var(--ease),
+    transform 220ms var(--ease),
+    visibility 0s linear 0s;
+}
+
+.app.is-immersive .inspector {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(100%);
+  transition:
+    opacity 180ms var(--ease),
+    transform 220ms var(--ease),
+    visibility 0s linear 220ms;
+}
+
+.app.is-immersive .inspector__scrim {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.app.is-immersive .view__caption {
+  display: none;
+}
+
+.view__immersive-exit {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  z-index: 45;
+  padding: 8px 16px;
+  transform: translateX(-50%);
+  border: 1px solid color-mix(in srgb, var(--ink) 14.000000000000002%, transparent);
+  border-radius: var(--r-full);
+  background: rgba(8, 8, 10, 0.55);
+  color: color-mix(in srgb, var(--ink) 62%, transparent);
+  font: inherit;
+  font-size: var(--fs-body);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  opacity: 0.72;
+  animation: immersive-exit-in 600ms var(--ease);
+  transition:
+    opacity 180ms var(--ease),
+    color 180ms var(--ease),
+    border-color 180ms var(--ease);
+}
+
+.view__immersive-exit:hover,
+.view__immersive-exit:focus-visible {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--ink) 32%, transparent);
+  opacity: 1;
+}
+
+@keyframes immersive-exit-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
 }
 
 @media (max-width: 900px) {
-  .app.has-inspector {
-    --inspector-w: 0px;
+  .app.is-immersive .seam.rail {
+    transform: translateY(100%);
+  }
+
+  .app.is-immersive .inspector {
+    transform: translateY(100%);
+  }
+
+  .app.is-immersive .view {
+    bottom: 0;
+  }
+
+  .view__immersive-exit {
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -139,6 +287,7 @@ a {
   position: relative;
   z-index: 3;
   height: 100vh;
+  height: 100dvh;
   padding-left: var(--seam-w);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -156,10 +305,10 @@ a {
   max-width: min(640px, calc(100vw - var(--seam-w) - 40px));
   margin: 0;
   padding: 8px 12px;
-  border-radius: 10px;
+  border-radius: var(--r-8);
   color: #ff9d8f;
   background: rgba(20, 8, 8, 0.82);
-  font-size: 12px;
+  font-size: var(--fs-body);
   text-align: center;
   pointer-events: none;
 }
@@ -187,14 +336,14 @@ a {
 .stage__missing-title {
   margin: 0;
   color: var(--ink);
-  font-size: 18px;
+  font-size: var(--fs-title);
   font-weight: 500;
 }
 .stage__missing-sub {
   margin: 0;
   max-width: 36em;
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: var(--fs-body);
   line-height: 1.6;
 }
 .stage__missing-actions {
@@ -255,7 +404,7 @@ a {
   flex: none;
   margin-bottom: 8px;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.3em;
   text-transform: uppercase;
@@ -282,7 +431,7 @@ a {
   align-items: center;
   gap: 6px;
   padding: 9px 4px;
-  border-radius: 10px;
+  border-radius: var(--r-8);
   color: var(--ink-soft);
   transition:
     background-color 160ms var(--ease),
@@ -294,7 +443,7 @@ a {
 }
 
 .seam__label {
-  font-size: 13px;
+  font-size: var(--fs-body);
   font-weight: 700;
   letter-spacing: 0.18em;
   line-height: 1.15;
@@ -318,7 +467,7 @@ a {
   bottom: 10px;
   left: -6px;
   width: 2px;
-  border-radius: 1px;
+  border-radius: var(--r-0);
   background: var(--accent);
   transform-origin: 50% 50%;
   animation: seam-rule-in 240ms var(--ease);
@@ -349,8 +498,8 @@ a {
 }
 
 .seam__count {
-  color: rgba(247, 244, 238, 0.62);
-  font-size: 10px;
+  color: color-mix(in srgb, var(--ink) 62%, transparent);
+  font-size: var(--fs-micro);
   letter-spacing: 0.04em;
   writing-mode: vertical-rl;
   text-orientation: mixed;
@@ -366,6 +515,10 @@ a {
 
 /* ===== 浮层面板 ===== */
 
+.panel__scrim {
+  display: none;
+}
+
 .panel {
   position: fixed;
   top: 14px;
@@ -375,7 +528,7 @@ a {
   max-height: calc(100vh - 28px);
   padding: 16px;
   overflow: auto;
-  border-radius: 14px;
+  border-radius: var(--r-12);
   background: color-mix(in srgb, var(--bg) 92%, var(--ink));
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(18px);
@@ -392,7 +545,7 @@ a {
 .panel__title {
   margin: 0 0 12px;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -401,7 +554,72 @@ a {
 .panel__hint {
   margin: 12px 0 0;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: var(--fs-micro);
+}
+
+.panel__hint--count {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.panel__syntax {
+  margin-top: 10px;
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
+}
+
+.panel__syntax summary {
+  cursor: pointer;
+}
+
+.panel__syntax p {
+  margin: 6px 0 0;
+}
+
+.panel__recent {
+  margin-top: 12px;
+}
+
+.panel__recent-title {
+  margin: 0 0 6px;
+}
+
+.panel__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.panel__chip {
+  max-width: 100%;
+  min-height: 28px;
+  padding: 5px 10px;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: var(--fs-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 160ms var(--ease),
+    border-color 160ms var(--ease),
+    color 160ms var(--ease);
+}
+
+.panel__chip:hover,
+.panel__chip:focus-visible {
+  border-color: color-mix(in srgb, var(--ink) 26%, transparent);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+
+.panel__chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .panel__keys {
@@ -411,18 +629,18 @@ a {
   margin: 12px 0 4px;
   padding-top: 10px;
   border-top: 1px solid var(--hairline);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .panel__keys dt {
-  color: rgba(247, 244, 238, 0.72);
+  color: color-mix(in srgb, var(--ink) 72%, transparent);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .panel__keys dd {
   margin: 0;
-  color: rgba(247, 244, 238, 0.42);
+  color: var(--ink-soft);
 }
 
 .panel__actions {
@@ -437,8 +655,8 @@ a {
   gap: 8px;
   height: 34px;
   padding: 0 10px;
-  border-radius: 10px;
-  background: rgba(247, 244, 238, 0.06);
+  border-radius: var(--r-8);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 
 .field input {
@@ -452,7 +670,7 @@ a {
 }
 
 .field input::placeholder {
-  color: rgba(247, 244, 238, 0.3);
+  color: var(--ink-soft);
 }
 
 .field svg {
@@ -475,8 +693,8 @@ a {
   gap: 10px;
   width: 100%;
   padding: 7px 8px;
-  border-radius: 9px;
-  color: rgba(247, 244, 238, 0.72);
+  border-radius: var(--r-8);
+  color: color-mix(in srgb, var(--ink) 72%, transparent);
   text-align: left;
   transition:
     background-color 160ms var(--ease),
@@ -485,19 +703,21 @@ a {
 
 .list__row:hover {
   color: var(--ink);
-  background: rgba(247, 244, 238, 0.05);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
 
 .list__row.is-on {
   color: var(--ink);
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  /* DQ-06：强调色只做 2px 内描边/状态点，不再当选中底。 */
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .list__text {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -506,8 +726,8 @@ a {
   flex: none;
   width: 14px;
   height: 14px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px rgba(247, 244, 238, 0.16);
+  border-radius: var(--r-0);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 .list__row.is-on .mark {
@@ -515,14 +735,71 @@ a {
   box-shadow: none;
 }
 
+/* ===== 按钮原语（DQ-05）=====
+   主按钮 / 次按钮 / 图标按钮共用一套交互状态；旧类名保留为别名，
+   避免为了收敛改一大片 JSX。尺寸与底色仍由各自的别名决定。 */
+.btn {
+  display: inline-flex;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: var(--r-8);
+  color: var(--ink-dim);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  font-size: var(--fs-body);
+  transition:
+    background-color 160ms var(--ease),
+    color 160ms var(--ease);
+}
+
+.btn:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+.btn--primary {
+  color: var(--bg);
+  background: var(--ink);
+  font-weight: 600;
+}
+
+.btn--primary:hover {
+  color: var(--bg);
+  background: #fff;
+}
+
+.btn--icon {
+  width: 34px;
+  padding: 0;
+}
+
+/* 统一状态：焦点内/外描边、禁用、进行中。 */
+:is(.btn, .ghost, .icon-btn, .tile__open, .panel__chip, .view__tool, .inspector__link, .inspector__primary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:is(.btn, .ghost, .icon-btn, .tile__open, .panel__chip, .view__tool, .inspector__link, .inspector__primary):is(:disabled, [aria-disabled='true']) {
+  opacity: 0.4;
+  cursor: default;
+  pointer-events: none;
+}
+
+:is(.btn, .ghost, .icon-btn, .tile__open, .panel__chip, .view__tool, .inspector__link, .inspector__primary)[aria-busy='true'] {
+  cursor: progress;
+  opacity: 0.72;
+}
+
 .ghost {
   flex: 1;
   height: 34px;
   padding: 0 12px;
-  border-radius: 10px;
-  color: rgba(247, 244, 238, 0.78);
-  background: rgba(247, 244, 238, 0.06);
-  font-size: 12px;
+  border-radius: var(--r-8);
+  color: color-mix(in srgb, var(--ink) 78%, transparent);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  font-size: var(--fs-body);
   transition:
     background-color 160ms var(--ease),
     color 160ms var(--ease);
@@ -530,7 +807,7 @@ a {
 
 .ghost:hover {
   color: var(--ink);
-  background: rgba(247, 244, 238, 0.12);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
 }
 
 /* ===== 画布 ===== */
@@ -569,11 +846,11 @@ a {
   position: absolute;
   /* 卡片本体不再裁切：概要遮罩要越过裁切边界铺满最外设备像素（见 .tile__media /
      .tile__info 注释）。图片和底部压暗的圆角裁切交给 .tile__media。 */
-  border-radius: 12px;
+  border-radius: var(--r-12);
   background: #101012;
   contain: layout;
   cursor: pointer;
-  box-shadow: inset 0 0 0 1px rgba(247, 244, 238, 0.055);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 5.5%, transparent);
   /* 聚焦时卡片在布局里换到更大的 rect：位置/尺寸走 320ms，周围图被平滑挤开。 */
   transition:
     left 320ms var(--ease),
@@ -608,7 +885,7 @@ a {
 .tile--spotlight {
   z-index: 3;
   contain: layout;
-  border-radius: 18px;
+  border-radius: var(--r-12);
   /* 放大用稍长、先加速再收住的曲线；收回走基础 320ms，展开从容、收起利落。 */
   transition:
     left 420ms cubic-bezier(0.4, 0, 0.2, 1),
@@ -654,11 +931,11 @@ a {
 }
 
 .tile:hover .tile__ring {
-  box-shadow: inset 0 0 0 2px rgba(247, 244, 238, 0.16);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 .tile--spotlight .tile__ring {
-  box-shadow: inset 0 0 0 2px rgba(247, 244, 238, 0.2);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 20%, transparent);
 }
 
 /* 聚焦卡的「打开」按钮：进详情（等同双击）。交互控件不透给画布手势（Wall.tsx 的 INTERACTIVE 判定）。 */
@@ -671,11 +948,11 @@ a {
   align-items: center;
   gap: 6px;
   padding: 7px 12px;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   color: #fff;
   background: rgba(10, 10, 12, 0.72);
-  box-shadow: inset 0 0 0 1px rgba(247, 244, 238, 0.28);
-  font-size: 12px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 28.000000000000004%, transparent);
+  font-size: var(--fs-body);
   font-weight: 700;
   letter-spacing: 0.08em;
   backdrop-filter: blur(8px);
@@ -687,7 +964,7 @@ a {
 
 .tile__open:hover {
   background: rgba(10, 10, 12, 0.86);
-  box-shadow: inset 0 0 0 1px rgba(247, 244, 238, 0.44);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 44%, transparent);
 }
 
 /* 「当前项」= 刚点开 / 刚右键看概要的那张：2px accent；和焦点环合并成一条规则。 */
@@ -790,7 +1067,7 @@ a {
   background: linear-gradient(
     105deg,
     transparent 28%,
-    rgba(247, 244, 238, 0.085) 44%,
+    color-mix(in srgb, var(--ink) 8.5%, transparent) 44%,
     transparent 60%
   );
   background-size: 220% 100%;
@@ -845,10 +1122,10 @@ a {
   max-width: calc(100% - 28px);
   overflow: hidden;
   padding: 3px 7px;
-  border-radius: 0;
+  border-radius: var(--r-0);
   color: rgba(255, 255, 255, 0.9);
   background: rgba(0, 0, 0, 0.62);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 800;
   letter-spacing: 0.12em;
   line-height: 1.35;
@@ -897,7 +1174,7 @@ a {
 .tile__copy small {
   overflow: hidden;
   color: rgba(255, 255, 255, 0.66);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   opacity: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -916,7 +1193,7 @@ a {
   height: 100%;
   place-items: center;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   background: #0f0f11;
 }
 
@@ -929,16 +1206,20 @@ a {
   z-index: 6;
   max-width: min(58ch, calc(100vw - var(--seam-w) - 36px));
   padding: 6px 12px;
-  border-radius: 999px;
-  color: rgba(247, 244, 238, 0.55);
+  border-radius: var(--r-full);
+  color: color-mix(in srgb, var(--ink) 55.00000000000001%, transparent);
   background: rgba(10, 10, 12, 0.5);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.04em;
   text-align: right;
   backdrop-filter: blur(10px);
   /* 纯提示层：不拦指针，否则头几秒会挡住它下面卡片的点击/拖拽。 */
   pointer-events: none;
   animation: hint-out 700ms var(--ease) 2.6s forwards;
+}
+
+.canvas__hint--mobile {
+  display: none;
 }
 
 @keyframes hint-out {
@@ -1007,12 +1288,12 @@ a {
 .wall-skeleton__tile {
   display: block;
   min-height: 96px;
-  border-radius: 10px;
-  background-color: rgba(247, 244, 238, 0.055);
+  border-radius: var(--r-8);
+  background-color: color-mix(in srgb, var(--ink) 5.5%, transparent);
   background-image: linear-gradient(
     100deg,
     transparent 20%,
-    rgba(247, 244, 238, 0.055) 40%,
+    color-mix(in srgb, var(--ink) 5.5%, transparent) 40%,
     transparent 62%
   );
   background-size: 240% 100%;
@@ -1041,8 +1322,8 @@ a {
   display: flex;
   align-items: center;
   gap: 10px;
-  color: rgba(247, 244, 238, 0.62);
-  font-size: 11px;
+  color: color-mix(in srgb, var(--ink) 62%, transparent);
+  font-size: var(--fs-micro);
   letter-spacing: 0.08em;
   pointer-events: none;
 }
@@ -1051,22 +1332,22 @@ a {
 .canvas__error-retry {
   pointer-events: auto;
   padding: 4px 12px;
-  border-radius: 8px;
-  border: 1px solid rgba(247, 244, 238, 0.18);
-  background: rgba(247, 244, 238, 0.09);
-  color: rgba(247, 244, 238, 0.88);
-  font-size: 11px;
+  border-radius: var(--r-8);
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: color-mix(in srgb, var(--ink) 88%, transparent);
+  font-size: var(--fs-micro);
   letter-spacing: 0.08em;
   transition: background 160ms ease, color 160ms ease;
 }
 
 .canvas__error-retry:hover {
-  background: rgba(247, 244, 238, 0.16);
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
   color: #f7f4ee;
 }
 
 .canvas__error-retry:focus-visible {
-  outline: 2px solid rgba(247, 244, 238, 0.7);
+  outline: 2px solid color-mix(in srgb, var(--ink) 70%, transparent);
   outline-offset: 2px;
 }
 
@@ -1085,15 +1366,15 @@ a {
   display: block;
   margin-bottom: 6px;
   color: var(--ink);
-  font-size: 15px;
+  font-size: var(--fs-lead);
   font-weight: 500;
 }
 
 .wall__note button {
   margin-top: 14px;
   padding: 8px 18px;
-  border-radius: 10px;
-  background: rgba(247, 244, 238, 0.09);
+  border-radius: var(--r-8);
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
 }
 
 /* 空态动作行：与提示文案同列居中，按钮样式沿用 .ghost。 */
@@ -1187,7 +1468,7 @@ a {
 .tile__info-name {
   overflow: hidden;
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--fs-body);
   font-weight: 600;
   line-height: 1.3;
   display: -webkit-box;
@@ -1197,8 +1478,8 @@ a {
 
 .tile__info-meta {
   overflow: hidden;
-  color: rgba(247, 244, 238, 0.66);
-  font-size: 11px;
+  color: color-mix(in srgb, var(--ink) 66%, transparent);
+  font-size: var(--fs-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1206,7 +1487,7 @@ a {
 .tile__info-tags {
   overflow: hidden;
   color: color-mix(in srgb, var(--accent) 80%, var(--ink));
-  font-size: 11px;
+  font-size: var(--fs-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
   transition: color 600ms var(--ease);
@@ -1224,7 +1505,7 @@ a {
   margin: -10px 0 0 -16px;
   padding: 10px 16px 14px;
   max-width: calc(100vw - var(--seam-w) - 40px);
-  border-radius: 18px;
+  border-radius: var(--r-12);
   align-items: center;
   gap: 10px;
   /* 纯标题层：不拦指针，否则会挡住下面一行的卡片点击/拖拽。 */
@@ -1259,7 +1540,7 @@ a {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  font-size: clamp(22px, 2vw, 36px);
+  font-size: var(--fs-display);
   font-weight: 500;
   letter-spacing: -0.035em;
   line-height: 1;
@@ -1269,8 +1550,8 @@ a {
 
 .wallhead__count {
   flex: none;
-  color: rgba(247, 244, 238, 0.42);
-  font-size: 13px;
+  color: var(--ink-soft);
+  font-size: var(--fs-body);
   letter-spacing: 0.04em;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -1284,11 +1565,11 @@ a {
   min-width: 0;
   max-width: min(280px, 36vw);
   padding: 4px 9px 4px 11px;
-  border: 1px solid rgba(247, 244, 238, 0.12);
-  border-radius: 999px;
-  color: rgba(247, 244, 238, 0.78);
-  background: rgba(247, 244, 238, 0.07);
-  font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  border-radius: var(--r-full);
+  color: color-mix(in srgb, var(--ink) 78%, transparent);
+  background: color-mix(in srgb, var(--ink) 7.000000000000001%, transparent);
+  font-size: var(--fs-body);
   line-height: 1.6;
   cursor: pointer;
   /* 标题层默认不拦指针，只有这颗 chip 需要可点。 */
@@ -1301,8 +1582,8 @@ a {
 
 .wallhead__query:hover {
   color: #fff;
-  border-color: rgba(247, 244, 238, 0.24);
-  background: rgba(247, 244, 238, 0.14);
+  border-color: color-mix(in srgb, var(--ink) 24%, transparent);
+  background: color-mix(in srgb, var(--ink) 14.000000000000002%, transparent);
 }
 
 .wallhead__query-text {
@@ -1314,8 +1595,8 @@ a {
 
 .wallhead__query-x {
   flex: none;
-  color: rgba(247, 244, 238, 0.5);
-  font-size: 15px;
+  color: color-mix(in srgb, var(--ink) 50%, transparent);
+  font-size: var(--fs-lead);
   line-height: 1;
 }
 
@@ -1343,14 +1624,14 @@ a {
 
 .tags__title {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--fs-title);
   font-weight: 500;
 }
 
 .tags__sub {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: var(--fs-body);
 }
 
 .tags__group + .tags__group {
@@ -1359,8 +1640,8 @@ a {
 
 .tags__group-title {
   margin: 0 0 10px;
-  color: rgba(247, 244, 238, 0.4);
-  font-size: 11px;
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -1383,7 +1664,7 @@ a {
   padding: 0;
   overflow: hidden;
   aspect-ratio: 4 / 5;
-  border-radius: 12px;
+  border-radius: var(--r-12);
   background: #0f0f12;
   text-align: left;
   transition:
@@ -1441,7 +1722,7 @@ a {
 .tagcard__name {
   overflow: hidden;
   color: #fff;
-  font-size: 16px;
+  font-size: var(--fs-lead);
   font-weight: 600;
   letter-spacing: -0.01em;
   text-overflow: ellipsis;
@@ -1500,8 +1781,8 @@ a {
   height: 34px;
   place-items: center;
   border-radius: 50%;
-  color: rgba(247, 244, 238, 0.78);
-  background: rgba(247, 244, 238, 0.08);
+  color: color-mix(in srgb, var(--ink) 78%, transparent);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
   transition:
     background-color 160ms var(--ease),
     color 160ms var(--ease);
@@ -1509,7 +1790,7 @@ a {
 
 .icon-btn:hover {
   color: #fff;
-  background: rgba(247, 244, 238, 0.16);
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 /* ===== 响应式 ===== */
@@ -1530,11 +1811,22 @@ a {
 }
 
 @media (max-width: 760px) {
+  .panel__scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    display: block;
+    background: rgba(0, 0, 0, 0.56);
+  }
+
   .panel {
-    top: 8px;
-    left: calc(var(--seam-w) + 8px);
-    width: min(300px, calc(100vw - var(--seam-w) - 16px));
-    max-height: calc(100vh - 16px);
+    top: auto;
+    right: 8px;
+    bottom: calc(var(--seam-h) + 8px);
+    left: 8px;
+    width: auto;
+    max-height: min(62dvh, 560px);
+    border-radius: var(--r-12);
   }
 
   .wallhead {
@@ -1542,9 +1834,21 @@ a {
     max-width: calc(100vw - var(--seam-w) - 24px);
   }
 
-  /* D4：390 下提示条贴右缘会裁字、压卡片，窄屏干脆不出现。 */
+  /* 窄屏改用触屏文案，提示仍只短暂出现。 */
   .canvas__hint {
+    right: 16px;
+    bottom: calc(var(--seam-h) + 12px);
+    left: 16px;
+    max-width: none;
+    text-align: center;
+  }
+
+  .canvas__hint--desktop {
     display: none;
+  }
+
+  .canvas__hint--mobile {
+    display: inline;
   }
 
   .canvas__error {
@@ -1559,7 +1863,7 @@ a {
     left: 8px;
     max-width: calc(100% - 16px);
     padding: 2px 5px;
-    font-size: 9px;
+    font-size: var(--fs-micro);
     letter-spacing: 0.06em;
   }
 
@@ -1584,12 +1888,16 @@ a {
      缝区拦截由 Wall.tsx 按 --seam-w / --seam-h 双向绕开。 ===== */
   :root {
     /* 底栏高度：Wall.tsx 的手势拦截和 .stage 的底部留白都读这个值。 */
-    --seam-h: 56px;
+    --seam-h: calc(56px + env(safe-area-inset-bottom, 0px));
   }
 
   .stage {
     padding-left: 0;
     padding-bottom: var(--seam-h);
+  }
+
+  .view {
+    bottom: var(--seam-h);
   }
 
   .seam.rail {
@@ -1601,7 +1909,7 @@ a {
     width: auto;
     height: var(--seam-h);
     gap: 6px;
-    padding: 8px 10px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
     overflow-x: auto;
     overflow-y: hidden;
     border-right: 0;
@@ -1625,13 +1933,21 @@ a {
     width: auto;
     flex: none;
     gap: 3px;
-    padding: 5px 8px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 6px;
+  }
+
+  /* 详情页底栏只保留详情操作，避免 15 个图标横向溢出。 */
+  .app.is-detail .seam.rail .seam__nav {
+    display: none;
   }
 
   .seam.rail .seam__label {
     display: block;
-    font-size: 10px;
-    letter-spacing: 0.08em;
+    /* F-087 §2.2：≤760 保留文字，按导航基线 13px；≤560 由 sidebar.css 收到 10px。 */
+    font-size: var(--fs-body);
+    letter-spacing: 0.02em;
     writing-mode: horizontal-tb;
   }
 
@@ -1685,11 +2001,17 @@ a {
   }
 }
 
-/* 手机竖屏的卡片只有 150–180px 宽，角标会被截成「240×…」这种无信息量的碎片；
-   尺寸/标签都进检查器，画面只留标题。标题压到一行，文字不抢图片主体（P1-3）。 */
+/* 手机竖屏的卡片只有 150–180px 宽：角标保留一行有效标签，标题压到一行。 */
 @media (max-width: 560px) {
+  .seam.rail {
+    column-gap: 4px;
+    padding-right: 6px;
+    padding-left: 6px;
+  }
+
   .tile__chip {
-    display: none;
+    display: block;
+    max-width: calc(100% - 18px);
   }
 
   .tile__copy {
@@ -1734,9 +2056,57 @@ a {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+  /* DQ-07：只关位移/缩放，保留 180ms 淡入（v3 §2.5）。
+     不能再用 `* { animation-duration: .01ms }` 一刀切——那会把淡入也杀掉。 */
+  *,
+  *::before,
+  *::after {
+    animation-duration: 180ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 180ms !important;
+    transition-property: opacity, background-color, color, border-color, box-shadow !important;
+  }
+
+  /* 位移类反馈直接落位，不做过渡。 */
+  .tile:hover,
+  .tile--spotlight:hover,
+  .tagcard:hover,
+  .inspector__similar-item:hover {
+    transform: none !important;
+  }
+
+  .tile:hover .tile__img.is-loaded,
+  .tagcard:hover .tagcard__img {
+    transform: none !important;
+  }
+
+  /* 进场动画换成纯淡入：保留可见性，去掉 translate/scale。 */
+  .tile--enter,
+  .panel,
+  .view,
+  .wallhead,
+  .tags,
+  .view__immersive-exit,
+  .rail__more-sheet {
+    animation-name: fade-only-180 !important;
+  }
+
+  /* 首屏提示仍要按时退场：只留透明度，不要上移。 */
+  .canvas__hint {
+    animation: hint-fade-out 700ms var(--ease) 2.6s forwards !important;
+  }
+}
+
+@keyframes fade-only-180 {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes hint-fade-out {
+  to {
+    opacity: 0;
+    visibility: hidden;
   }
 }
 
@@ -1756,14 +2126,14 @@ a {
 .crash__eyebrow {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.22em;
   text-transform: uppercase;
 }
 
 .crash__title {
   margin: 0;
-  font-size: clamp(26px, 3vw, 40px);
+  font-size: var(--fs-display-lg);
   font-weight: 500;
   letter-spacing: -0.035em;
   line-height: 1.05;
@@ -1772,7 +2142,7 @@ a {
 .crash__hint {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: var(--fs-body);
 }
 
 .crash__detail {
@@ -1782,11 +2152,11 @@ a {
   padding: 12px 14px;
   overflow: auto;
   border: 1px solid var(--hairline);
-  border-radius: 8px;
+  border-radius: var(--r-8);
   background: var(--surface);
-  color: rgba(247, 244, 238, 0.72);
+  color: color-mix(in srgb, var(--ink) 72%, transparent);
   font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace;
-  font-size: 12px;
+  font-size: var(--fs-body);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1795,11 +2165,11 @@ a {
 .crash__retry {
   padding: 8px 18px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   background: var(--ink);
   color: #131313;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-body);
   font-weight: 600;
   cursor: pointer;
   transition: filter 160ms var(--ease);

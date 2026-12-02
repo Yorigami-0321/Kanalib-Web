@@ -1,5 +1,5 @@
-/* v4 详情：画面只留图，信息在左侧检查器。
-   stage 在检查器展开时让出 seam + 300px；≤900px 检查器是底部 sheet，图仍全宽。 */
+/* 详情（沉浸版）：默认整屏只有图，信息抽屉按需从右侧覆盖，不再推挤画面。
+   chrome（Hero 图注 / 工具 pill / 翻页热区 / 底部胶卷）静止后自动隐没，任意输入唤回。 */
 
 /* 环境层：同一张图的 512 档，重度模糊后压暗，填住 contain 留下的黑边。
    静态层，不做漂移动画：模糊滤镜每帧重算在集显上代价太高。
@@ -31,10 +31,6 @@
   inset: 0;
   z-index: 1;
   overflow: hidden;
-}
-
-.view--detail.view--detail-info .view__stage {
-  left: calc(var(--seam-w) + var(--inspector-w, 0px));
 }
 
 /* 轨道常驻在 -100%：三格里永远显示中间那格。滑动的起止都从这格出发，
@@ -203,35 +199,48 @@
   filter: blur(64px) grayscale(0.35) brightness(0.26);
 }
 
+/* Hero 图注：左下角，主标题大字 + 一行元信息。常驻而非只在留白视图出现。
+   left 避开半透明侧栏：图从视口 0 铺起，但可视区从侧栏右侧开始。 */
 .view__caption {
   position: absolute;
-  right: var(--matte-x);
-  bottom: clamp(26px, 4vh, 46px);
-  left: var(--matte-x);
-  z-index: 3;
+  bottom: clamp(96px, 13vh, 150px);
+  left: calc(var(--seam-w) + clamp(20px, 3vw, 48px));
+  z-index: 5;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 18px;
-  color: rgba(247, 244, 238, 0.42);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  font-variant-numeric: tabular-nums;
+  max-width: min(52vw, 720px);
+  flex-direction: column;
+  gap: 8px;
   animation: caption-in 380ms var(--ease-out);
   pointer-events: none;
-}
-
-.view--detail.view--detail-info .view__caption {
-  left: clamp(34px, 9vw, 168px);
 }
 
 .view__caption-name {
   min-width: 0;
   overflow: hidden;
-  color: rgba(247, 244, 238, 0.72);
-  letter-spacing: 0.01em;
+  color: #f7f4ee;
+  font-size: var(--fs-display-lg);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.72);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.view__caption-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: color-mix(in srgb, var(--ink) 66%, transparent);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.8);
+}
+
+.view__caption-sep {
+  opacity: 0.5;
 }
 
 /* 所有档位都失败时的可见错误态：画面不能只留一块黑。
@@ -246,7 +255,7 @@
   width: min(360px, calc(100% - 48px));
   padding: 20px 22px;
   border: 1px solid var(--hairline);
-  border-radius: 12px;
+  border-radius: var(--r-12);
   background: color-mix(in srgb, var(--surface) 86%, transparent);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.4);
   text-align: center;
@@ -264,7 +273,7 @@
 
 .view__error-title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--fs-lead);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -272,7 +281,7 @@
 .view__error-hint {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: var(--fs-body);
   line-height: 1.6;
 }
 
@@ -286,11 +295,11 @@
 .view__error-retry {
   padding: 7px 16px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   background: var(--ink);
   color: #131313;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-body);
   font-weight: 600;
   cursor: pointer;
   transition: filter 160ms var(--ease);
@@ -307,8 +316,8 @@
 
 .view__error-link {
   align-self: center;
-  color: rgba(247, 244, 238, 0.72);
-  font-size: 12px;
+  color: color-mix(in srgb, var(--ink) 72%, transparent);
+  font-size: var(--fs-body);
   text-decoration: none;
   border-bottom: 1px solid var(--hairline);
   transition: color 160ms var(--ease), border-color 160ms var(--ease);
@@ -316,7 +325,7 @@
 
 .view__error-link:hover {
   color: var(--ink);
-  border-color: rgba(247, 244, 238, 0.4);
+  border-color: color-mix(in srgb, var(--ink) 40%, transparent);
 }
 
 /* 焦点接进整个作品页：容器本身不是交互控件，不要画一圈全局 focus 环。 */
@@ -332,6 +341,185 @@
   }
 }
 
+/* ===== 沉浸态 chrome：图注 / 工具 pill / 翻页热区 / 底部胶卷 =====
+   统一由 .view__chrome 控制：静止隐没、沉浸模式隐藏、抽屉打开时让位。 */
+.view--detail .view__chrome {
+  z-index: 6;
+  transition: opacity 420ms var(--ease);
+}
+
+html.is-chrome-idle .view--detail .view__chrome,
+.app.is-immersive .view--detail .view__chrome {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 抽屉打开时：图上工具 / 翻页热区 / 胶卷让位，避免和右侧抽屉打架；
+   左下 Hero 图注不冲突，保留。 */
+.view--detail.view--detail-info .view__topbar,
+.view--detail.view--detail-info .view__edge,
+.view--detail.view--detail-info .view__filmstrip {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 右上浮动工具 pill */
+.view--detail .view__topbar {
+  position: absolute;
+  top: clamp(16px, 2.4vh, 28px);
+  right: clamp(16px, 2vw, 32px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  border-radius: var(--r-full);
+  background: rgba(12, 12, 14, 0.55);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(12px);
+}
+
+.view--detail .view__tool {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-full);
+  color: color-mix(in srgb, var(--ink) 78%, transparent);
+  background: none;
+  cursor: pointer;
+  transition: color 160ms var(--ease), background-color 160ms var(--ease);
+}
+
+.view--detail .view__tool:hover,
+.view--detail .view__tool.is-on {
+  color: #fff;
+  background: color-mix(in srgb, var(--ink) 14.000000000000002%, transparent);
+}
+
+.view--detail .view__tool:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.view--detail .view__tool--close:hover {
+  color: #fff;
+  background: rgba(220, 70, 70, 0.35);
+}
+
+/* 左右边缘翻页热区：半透明箭头，鼠标靠近才显形。 */
+.view--detail .view__edge {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  width: clamp(52px, 6vw, 84px);
+  height: clamp(120px, 26vh, 240px);
+  place-items: center;
+  padding: 0;
+  border: 0;
+  color: color-mix(in srgb, var(--ink) 50%, transparent);
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.28), transparent);
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: color 220ms var(--ease), background 220ms var(--ease);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.view--detail .view__edge--prev {
+  left: var(--seam-w);
+  border-radius: 0 var(--r-full) var(--r-full) 0;
+}
+
+.view--detail .view__edge--next {
+  right: 0;
+  border-radius: var(--r-full) 0 0 var(--r-full);
+  background: linear-gradient(270deg, rgba(0, 0, 0, 0.28), transparent);
+}
+
+.view--detail .view__edge:hover:not(:disabled) {
+  color: #fff;
+  background: rgba(0, 0, 0, 0.42);
+}
+
+.view--detail .view__edge:disabled {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.view--detail .view__edge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+}
+
+/* 底部胶卷：相邻缩略图，当前高亮，点击即换图。 */
+.view--detail .view__filmstrip {
+  position: absolute;
+  bottom: clamp(14px, 2.2vh, 24px);
+  left: 50%;
+  display: flex;
+  max-width: min(92vw, 720px);
+  gap: 6px;
+  padding: 6px;
+  overflow-x: auto;
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  border-radius: var(--r-12);
+  background: rgba(12, 12, 14, 0.5);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(14px);
+  scrollbar-width: none;
+  transform: translateX(-50%);
+}
+
+.view--detail .view__filmstrip::-webkit-scrollbar {
+  display: none;
+}
+
+.view--detail .view__filmstrip-item {
+  flex: 0 0 auto;
+  width: 46px;
+  height: 46px;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-8);
+  background: #101012;
+  cursor: pointer;
+  opacity: 0.62;
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease), border-color 200ms var(--ease);
+}
+
+.view--detail .view__filmstrip-item img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.view--detail .view__filmstrip-item:hover {
+  opacity: 1;
+  transform: translateY(-3px);
+}
+
+.view--detail .view__filmstrip-item.is-current {
+  border-color: color-mix(in srgb, var(--accent) 75%, #fff);
+  opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.view--detail .view__filmstrip-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view--detail .view__chrome,
+  .view--detail .view__filmstrip-item {
+    transition: none;
+  }
+}
+
 @media (max-width: 900px) {
   .view--detail.view--matte {
     --matte-x: 16px;
@@ -339,14 +527,37 @@
     --matte-b: 18px;
   }
 
+  /* 窄屏侧栏是底部条，左侧无遮挡：图注与左箭头贴回边缘。 */
   .view__caption {
-    display: none;
+    bottom: 104px;
+    left: 20px;
+    max-width: calc(100vw - 40px);
   }
-}
 
-@media (max-width: 900px) {
-  /* 窄屏检查器是底部 sheet，图保持全宽；seam 仍在最左侧浮着。 */
-  .view--detail.view--detail-info .view__stage {
+  .view__caption-name {
+    font-size: var(--fs-display-lg);
+  }
+
+  .view__caption-meta {
+    font-size: var(--fs-micro);
+  }
+
+  .view--detail .view__topbar {
+    top: 12px;
+    right: 12px;
+  }
+
+  .view--detail .view__edge {
+    width: 44px;
+    height: 100px;
+  }
+
+  .view--detail .view__edge--prev {
     left: 0;
+  }
+
+  .view--detail .view__filmstrip-item {
+    width: 40px;
+    height: 40px;
   }
 }

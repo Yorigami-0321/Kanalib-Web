@@ -1,5 +1,5 @@
 import type { WallItem } from '../source/types';
-import { categoryLabel } from './format';
+import { categoryLabel, displayTag, displayTitle } from './format';
 import { hammingHex } from './hash';
 
 export const SIMILAR_DISTANCE = 12;
@@ -32,6 +32,37 @@ export function groupTags(item: WallItem): TagGroup[] {
       label: categoryLabel(category),
       tags: tags.sort((left, right) => right.score - left.score || left.name.localeCompare(right.name)),
     }));
+}
+
+/**
+ * Hero 图注/抽屉标题：置信度最高的「角色 · 作品」；缺角色退作品、再退画师，
+ * 最后退清理后的文件名。详情页大图图注与检查器标题共用这一个来源。
+ */
+export function heroTitleOf(item: WallItem): string {
+  let character = '';
+  let copyright = '';
+  let artist = '';
+  let characterScore = -1;
+  let copyrightScore = -1;
+  let artistScore = -1;
+  for (const [name, category, score] of item.tags) {
+    if (category === 'character' && score > characterScore) {
+      character = name;
+      characterScore = score;
+    } else if (category === 'copyright' && score > copyrightScore) {
+      copyright = name;
+      copyrightScore = score;
+    } else if (category === 'artist' && score > artistScore) {
+      artist = name;
+      artistScore = score;
+    }
+  }
+  const char = character ? displayTag(character) : '';
+  const copy = copyright ? displayTag(copyright) : '';
+  if (char && copy && char.toLowerCase() !== copy.toLowerCase()) return `${char} · ${copy}`;
+  if (char || copy) return char || copy;
+  if (artist) return displayTag(artist);
+  return displayTitle(item.n);
 }
 
 /** 当前集合里与 item 的 pHash 汉明距离最近的若干张。 */
