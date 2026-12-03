@@ -97,6 +97,7 @@ function splitTerms(input: string): string[] {
 }
 
 function parseTerm(token: string): SearchTerm | null {
+  if (token === '-') return null;
   let rest = token;
   let exclude = false;
   if (rest.startsWith('-') && rest.length > 1) {
