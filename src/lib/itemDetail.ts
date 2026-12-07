@@ -1,5 +1,5 @@
 import type { WallItem } from '../source/types';
-import { categoryLabel, displayTag, displayTitle } from './format';
+import { categoryLabel, displayTag, displayTitle, isOpaqueName } from './format';
 import { hammingHex } from './hash';
 
 export const SIMILAR_DISTANCE = 12;
@@ -62,7 +62,7 @@ export function heroTitleOf(item: WallItem): string {
   if (char && copy && char.toLowerCase() !== copy.toLowerCase()) return `${char} · ${copy}`;
   if (char || copy) return char || copy;
   if (artist) return displayTag(artist);
-  return displayTitle(item.n);
+  return isOpaqueName(item.n.replace(/\.[^.]+$/, '')) ? '未命名作品' : displayTitle(item.n);
 }
 
 /** 当前集合里与 item 的 pHash 汉明距离最近的若干张。 */

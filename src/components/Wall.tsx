@@ -8,6 +8,7 @@ import {
   layoutSpotlightCell,
   layoutWorldRange,
   measureWorld,
+  rebaseCamera,
   visibleSlice,
   worldRowSlice,
   type CellSpec,
@@ -25,12 +26,18 @@ export interface WallControls {
   zoomReset: () => void;
   /** 回到起点（无限空间回格子原点；有限世界回顶部）。 */
   goHome: () => void;
+  /** 随机跳一处：跳到远处随机格子，起点仍由「回到起点」负责。 */
+  jumpRandom: () => void;
+  /** 详情打开：相机推近到这张卡，墙与详情落在同一空间。 */
+  pushIn: (itemId: string) => void;
+  /** 详情返回：相机拉回打开前的位置与缩放。 */
+  pullBack: () => void;
 }
 
 /** 世界比视口宽多少：留出横向可平移的余量。 */
 const WORLD_OVERSCAN = 1.28;
 const WORLD_MIN_WIDTH = 1180;
-const GAP = 8;
+const GAP = 4;
 const TARGET_ROW_HEIGHT = 268;
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 1.6;
@@ -123,6 +130,11 @@ export interface WallViewProps {
   onCloseSummary?: () => void;
   /** 侧栏功能键写进来的操纵句柄（缩放/复位/回到起点）。 */
   controlsRef?: RefObject<WallControls | null>;
+  /**
+   * 详情盖在墙上面：墙仍挂载（U2），但全局快捷键必须让给详情。
+   * `inert` 只挡 DOM 内的焦点与指针，挡不住 window 级 keydown 监听。
+   */
+  suspended?: boolean;
   onFocusItems?: (items: WallItem[]) => void;
   onRetry: () => void;
 }
@@ -198,6 +210,7 @@ export function WallView({
   summaryId,
   onCloseSummary,
   controlsRef,
+  suspended = false,
   onFocusItems,
   onRetry,
 }: WallViewProps) {
@@ -207,6 +220,9 @@ export function WallView({
   const [dragging, setDragging] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  /** 聚焦回调要在同一次事件里判断"是不是已经聚焦"，读 state 会拿到上一帧。 */
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
   /** 聚焦后仅“必要时”补一次最小平移，这一层让那次平移走 420ms。 */
   const [cameraTween, setCameraTween] = useState(false);
 
@@ -393,12 +409,20 @@ export function WallView({
   // 同一次 cellSpec 生命周期内缓存格子排布：平移时卡片对象与 rect 引用保持稳定，
   // 配合 WallCard memo，视野内卡片无需逐帧重渲染。
   const cellCache = useMemo(() => new Map<string, PlacedTile[]>(), [cellSpec]);
-  // DOM 坐标不随相机无限增长：origin 是一段世界偏移，rebase 时整体平移。
+  // DOM 坐标不随相机无限增长：origin 是参考系偏移（整格倍数），rebase 时整体平移。
+  // camera 是相对相机，绝对相机 = camera + origin * zoom（见 world.ts 的 rebaseCamera）。
   const [origin, setOrigin] = useState({ x: 0, y: 0 });
-  // 相机换算成"世界坐标里的可见矩形"（未乘缩放）。
+  const originRef = useRef(origin);
+  originRef.current = origin;
+  /** 同步写 ref：紧随其后的 centerOnWorld / pushIn 必须立刻读到新参考系。 */
+  const setOriginSync = useCallback((next: { x: number; y: number }) => {
+    originRef.current = next;
+    setOrigin(next);
+  }, []);
+  // 相机换算成"世界坐标里的可见矩形"（未乘缩放）；含 origin 才是绝对世界坐标。
   const viewRect = {
-    x: camera.x / camera.zoom,
-    y: camera.y / camera.zoom,
+    x: camera.x / camera.zoom + origin.x,
+    y: camera.y / camera.zoom + origin.y,
     w: viewWidth / camera.zoom,
     h: size.h / camera.zoom,
   };
@@ -559,7 +583,7 @@ export function WallView({
     stopBounce();
     setCameraTween(false);
     if (infinite) {
-      setOrigin({ x: 0, y: 0 });
+      setOriginSync({ x: 0, y: 0 });
       // 从详情返回时相机已随 Wall 卸载重置；把锚点所在位置放回视野一次，
       // 否则聚焦卡可能落在别的格子里。普通换页仍回 (0,0) 格。
       const anchor = spotlightAnchorRef.current;
@@ -585,22 +609,23 @@ export function WallView({
     setCamera(clamped);
   }, [clampCamera, infinite, layout.height]);
 
-  // 坐标防漂移（§1.1）：屏幕坐标量级超过 1e7 就把世界整体平移整数个格子。
-  // origin 与 camera 同步加同一个量，画面一个像素都不动，DOM 里的数却回到小区间。
+  // 坐标防漂移（§1.1）：相机量级超过 1e7 就把参考系整体平移整数个格子。
+  // origin 平移 k 格、camera 反向平移 k * 格宽 * zoom，画面一个像素都不动，
+  // 只有相机与 DOM 里的数回到小区间（约定见 world.ts 的 rebaseCamera）。
   useEffect(() => {
     if (!infinite) return;
-    if (Math.abs(camera.x) < REBASE_LIMIT && Math.abs(camera.y) < REBASE_LIMIT) return;
-    const zoom = camera.zoom || 1;
-    const kx = Math.round(camera.x / (cellWidth * zoom));
-    const ky = Math.round(camera.y / (cellHeight * zoom));
-    if (kx === 0 && ky === 0) return;
-    setOrigin((current) => ({ x: current.x + kx * cellWidth, y: current.y + ky * cellHeight }));
-    moveCamera({
-      ...camera,
-      x: camera.x + kx * cellWidth * zoom,
-      y: camera.y + ky * cellHeight * zoom,
-    });
-  }, [camera, cellHeight, cellWidth, infinite, moveCamera]);
+    const next = rebaseCamera(
+      camera,
+      originRef.current,
+      cellWidth,
+      cellHeight,
+      camera.zoom || 1,
+      REBASE_LIMIT,
+    );
+    if (!next) return;
+    setOriginSync(next.origin);
+    moveCamera({ ...camera, x: next.camera.x, y: next.camera.y });
+  }, [camera, cellHeight, cellWidth, infinite, moveCamera, setOriginSync]);
 
   // 到墙尾前预取下一片（只在有限世界里有"墙尾"）。
   useEffect(() => {
@@ -613,11 +638,14 @@ export function WallView({
   const focusPanTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(focusPanTimer.current), []);
 
-  const onTileFocus = (event: React.FocusEvent<HTMLDivElement>) => {
-    const target = event.target as HTMLElement | null;
-    const tile = target?.closest<HTMLElement>('.tile');
-    if (!tile || !tile.matches(':focus-visible')) return;
-    stopGlide();
+  /**
+   * pushIn / pullBack 的程序化 glide 还没收敛。期间焦点平移一律不介入：
+   * stopGlide 会把推近/拉回掐死，而拿 glide 途中的画面算最小平移会把相机锁在错误位置。
+   */
+  const programmaticGlide = useRef(false);
+
+  /** 焦点卡落在安全区外时补一次最小平移（左侧要让开压在画布上的缝）。 */
+  const panToTile = (tile: HTMLElement) => {
     const cam = cameraRef.current;
     const box = tile.getBoundingClientRect();
     const hostBox = viewportRef.current?.getBoundingClientRect();
@@ -639,6 +667,20 @@ export function WallView({
     setCameraTween(true);
     moveCamera({ ...cam, x, y });
     focusPanTimer.current = window.setTimeout(() => setCameraTween(false), 430);
+  };
+
+  const onTileFocus = (event: React.FocusEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    const tile = target?.closest<HTMLElement>('.tile');
+    if (!tile || !tile.matches(':focus-visible')) return;
+    // 详情打开/返回时相机正按程序 glide，这一段焦点平移一律不介入：
+    //  1) stopGlide 会把推近/拉回掐死（实测：从详情回来时焦点还给触发那张卡，
+    //     pullBack 的 glide 就是被这里打断的，相机停在推近后的位置不动）。
+    //  2) 收敛后再补平移也不对——返回后相机必须与打开前一致（误差 < 1px），
+    //     而焦点卡此刻正好回到原位，再平移就把这个约定破坏掉了。
+    if (programmaticGlide.current) return;
+    stopGlide();
+    panToTile(tile);
   };
 
   const pointer = useRef<PointerState>({ ...IDLE_POINTER });
@@ -714,6 +756,7 @@ export function WallView({
     if (wheelGlide.current) cancelAnimationFrame(wheelGlide.current);
     wheelGlide.current = 0;
     wheelTarget.current = null;
+    programmaticGlide.current = false;
   }, []);
   const pumpWheel = useCallback(() => {
     if (wheelGlide.current) return;
@@ -743,6 +786,7 @@ export function WallView({
       if (settled) {
         wheelGlide.current = 0;
         wheelTarget.current = null;
+        programmaticGlide.current = false;
       } else {
         wheelGlide.current = requestAnimationFrame(step);
       }
@@ -784,14 +828,20 @@ export function WallView({
   const zoomByFactor = useCallback(
     (factor: number) => {
       const cam = cameraRef.current;
+      const frame = originRef.current;
       const cx = sizeRef.current.w / 2;
       const cy = sizeRef.current.h / 2;
-      const worldX = (cam.x + cx) / cam.zoom;
-      const worldY = (cam.y + cy) / cam.zoom;
+      // 锚点是绝对世界坐标：屏幕 → 相对相机 → 加回参考系偏移。
+      const worldX = (cam.x + cx) / cam.zoom + frame.x;
+      const worldY = (cam.y + cy) / cam.zoom + frame.y;
       const nextZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, cam.zoom * factor));
       stopInertia();
       stopGlide();
-      moveCamera({ zoom: nextZoom, x: worldX * nextZoom - cx, y: worldY * nextZoom - cy });
+      moveCamera({
+        zoom: nextZoom,
+        x: (worldX - frame.x) * nextZoom - cx,
+        y: (worldY - frame.y) * nextZoom - cy,
+      });
       flashZoom(nextZoom);
     },
     [flashZoom, moveCamera, stopGlide, stopInertia],
@@ -852,11 +902,12 @@ export function WallView({
       const hostWidth = viewportRef.current?.clientWidth || viewWidth;
       const availableW = Math.max(200, hostWidth - rightInset);
       const availableH = Math.max(200, size.h - bottomInset);
+      const frame = originRef.current;
       stopGlide();
       moveCameraRef.current({
         zoom,
-        x: wx * zoom - rightInset - availableW / 2,
-        y: wy * zoom - availableH / 2,
+        x: (wx - frame.x) * zoom - rightInset - availableW / 2,
+        y: (wy - frame.y) * zoom - availableH / 2,
       });
     },
     [size.h, stopGlide, viewWidth],
@@ -867,21 +918,95 @@ export function WallView({
     stopInertia();
     stopGlide();
     if (infinite) {
-      setOrigin({ x: 0, y: 0 });
+      setOriginSync({ x: 0, y: 0 });
       centerOnWorld(cellWidth / 2, cellHeight / 2);
       return;
     }
     moveCamera({ ...cameraRef.current, y: 0 });
-  }, [cellHeight, cellWidth, centerOnWorld, infinite, moveCamera, stopGlide, stopInertia]);
+  }, [cellHeight, cellWidth, centerOnWorld, infinite, moveCamera, setOriginSync, stopGlide, stopInertia]);
+
+  /** 随机跳一处：跳到 6–15 格远的随机位置（肉眼可辨的位移），起点仍由「回到起点」负责。 */
+  const jumpRandom = useCallback(() => {
+    const cam = cameraRef.current;
+    const frame = originRef.current;
+    const hostWidth = sizeRef.current.w;
+    const hostHeight = sizeRef.current.h;
+    // 以当前视野中心为基准，按整格偏移：落点恒在格子上，不会停在半格。
+    const centerX = frame.x + (cam.x + hostWidth / 2) / cam.zoom;
+    const centerY = frame.y + (cam.y + hostHeight / 2) / cam.zoom;
+    const cell = 6 + Math.floor(Math.random() * 10);
+    const signX = Math.random() < 0.5 ? -1 : 1;
+    const signY = Math.random() < 0.5 ? -1 : 1;
+    const worldX = centerX + signX * cell * cellWidth;
+    const worldY = centerY + signY * cell * cellHeight;
+    stopInertia();
+    stopGlide();
+    // glide 的 tau 由上一次滚轮分类决定；这里要一段看得见的位移，显式回到 80ms。
+    wheelTau.current = 80;
+    // 程序化 glide：期间焦点平移不许掐掉它（见 onTileFocus）。
+    programmaticGlide.current = true;
+    glideTo({
+      zoom: cam.zoom,
+      x: (worldX - frame.x) * cam.zoom - hostWidth / 2,
+      y: (worldY - frame.y) * cam.zoom - hostHeight / 2,
+    });
+  }, [cellHeight, cellWidth, glideTo, stopGlide, stopInertia]);
+
+  // 详情打开期间的推近/拉回：墙不卸载，相机自己走，详情只是盖在上面。
+  const pushedFrom = useRef<{ camera: Camera; origin: { x: number; y: number } } | null>(null);
+  const renderedRef = useRef<{ item: WallItem; rect: TileRect }[]>([]);
+
+  /** 详情打开：相机推近到该卡（rect 已是 DOM 帧坐标，直接乘 zoom 换算相机）。 */
+  const pushIn = useCallback(
+    (itemId: string) => {
+      const tile = renderedRef.current.find((entry) => entry.item.id === itemId);
+      if (!tile) return;
+      if (!pushedFrom.current) {
+        pushedFrom.current = { camera: { ...cameraRef.current }, origin: { ...originRef.current } };
+      }
+      const hostWidth = sizeRef.current.w;
+      const hostHeight = sizeRef.current.h;
+      const zoom = Math.min(
+        ZOOM_MAX,
+        Math.max(cameraRef.current.zoom, Math.min(hostWidth / tile.rect.w, hostHeight / tile.rect.h)),
+      );
+      stopInertia();
+      stopGlide();
+      // glide 的 tau 由上一次滚轮分类决定；这里要一段看得见的推近，显式回到 80ms。
+      wheelTau.current = 80;
+      // 程序化 glide：期间焦点平移不许掐掉它（见 onTileFocus）。
+      programmaticGlide.current = true;
+      glideTo({
+        zoom,
+        x: (tile.rect.x + tile.rect.w / 2) * zoom - hostWidth / 2,
+        y: (tile.rect.y + tile.rect.h / 2) * zoom - hostHeight / 2,
+      });
+    },
+    [glideTo, stopGlide, stopInertia],
+  );
+
+  /** 详情返回：相机拉回打开前的位置与缩放（参考系一起还原）。 */
+  const pullBack = useCallback(() => {
+    const from = pushedFrom.current;
+    pushedFrom.current = null;
+    if (!from) return;
+    stopInertia();
+    stopGlide();
+    wheelTau.current = 80;
+    // 程序化 glide：返回列表时焦点会还给触发那张卡，那一刻不许掐掉拉回（见 onTileFocus）。
+    programmaticGlide.current = true;
+    setOriginSync(from.origin);
+    glideTo(from.camera);
+  }, [glideTo, setOriginSync, stopGlide, stopInertia]);
 
   // 侧栏功能键的操纵句柄：按钮经 ref 直调，不走 React 状态（缩放不触发全树重渲染）。
   useEffect(() => {
     if (!controlsRef) return;
-    controlsRef.current = { zoomBy: zoomByFactor, zoomReset, goHome };
+    controlsRef.current = { zoomBy: zoomByFactor, zoomReset, goHome, jumpRandom, pushIn, pullBack };
     return () => {
       controlsRef.current = null;
     };
-  }, [controlsRef, goHome, zoomByFactor, zoomReset]);
+  }, [controlsRef, goHome, jumpRandom, pullBack, pushIn, zoomByFactor, zoomReset]);
 
   /** 取消长按计时（移动、第二根手指、抬手、取消都要走这里）。 */
   const clearLongPress = useCallback(() => {
@@ -891,21 +1016,30 @@ export function WallView({
   }, []);
   useEffect(() => clearLongPress, [clearLongPress]);
 
-  // 「回到起点」做成全局快捷键：拖完画布手还在鼠标上，没人会先去点一下画布再按 Home。
-  // 输入框里按 Home 要留给光标；详情页开着时本组件已卸载，收不到这个监听。
+  // 「回到起点」与「随机跳一处」做成全局快捷键：拖完画布手还在鼠标上，
+  // 没人会先去点一下画布再按 Home / R。
+  // 输入框里按 Home 要留给光标。详情盖着墙时（suspended）墙仍挂载，
+  // 但这两个键归详情——inert 挡不住 window 级 keydown。
   useEffect(() => {
-    if (!infinite) return;
-    const onHomeKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Home' || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!infinite || suspended) return;
+    const onShortcut = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const isHome = event.key === 'Home';
+      const isRandom = event.key === 'r' || event.key === 'R';
+      if (!isHome && !isRandom) return;
       const target = event.target as Element | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       event.preventDefault();
+      if (isRandom) {
+        jumpRandom();
+        return;
+      }
       stopInertia();
       centerOnWorld(cellWidth / 2, cellHeight / 2);
     };
-    window.addEventListener('keydown', onHomeKey);
-    return () => window.removeEventListener('keydown', onHomeKey);
-  }, [cellHeight, cellWidth, centerOnWorld, infinite, stopInertia]);
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, [cellHeight, cellWidth, centerOnWorld, infinite, jumpRandom, stopInertia, suspended]);
 
   /** 手势收尾：无论正常抬起、被取消还是丢了指针捕获，都走这里。 */
   const endPointer = (host: HTMLElement | null, pointerId: number) => {
@@ -922,6 +1056,40 @@ export function WallView({
     const box = tile.getBoundingClientRect();
     return { x: box.left, y: box.top, w: box.width, h: box.height };
   };
+
+  /** 聚焦一张卡：指针单击与键盘 Space 共用；已经聚焦的那张再触发 = 退出聚焦。 */
+  const spotlightTile = useCallback(
+    (tile: HTMLElement | null, item: WallItem, index: number) => {
+      if (activeIdRef.current === item.id) {
+        setActiveId(null);
+        setActiveIndex(null);
+        onSpotlightChange?.(null);
+        return;
+      }
+      setActiveId(item.id);
+      setActiveIndex(index);
+      const box = tile?.getBoundingClientRect();
+      const hostBox = viewportRef.current?.getBoundingClientRect();
+      const cam = cameraRef.current;
+      const frame = originRef.current;
+      // 把触发瞬间的卡片矩形还原到绝对世界坐标：重排以它为锚，图片不会搬到固定英雄位。
+      // 卡片 rect 是视口坐标，先减画布左/上边缘换成画布坐标。
+      const worldRect =
+        box && hostBox
+          ? {
+              x: (box.left - hostBox.left + cam.x) / cam.zoom + frame.x,
+              y: (box.top - hostBox.top + cam.y) / cam.zoom + frame.y - verticalSlack / cam.zoom,
+              w: box.width / cam.zoom,
+              h: box.height / cam.zoom,
+            }
+          : undefined;
+      const anchor = worldRect
+        ? { x: worldRect.x + worldRect.w / 2, y: worldRect.y + worldRect.h / 2 }
+        : undefined;
+      onSpotlightChange?.(item, anchor, worldRect, index);
+    },
+    [onSpotlightChange, verticalSlack],
+  );
 
   /** 双指结束：清基准，剩下那根手指重新起一个拖拽基线（否则抬手后画面推不动）。 */
   const endPinch = (host: HTMLElement | null, pointerId: number) => {
@@ -983,11 +1151,12 @@ export function WallView({
       const midX = (first.x + second.x) / 2 - box.left;
       const midY = (first.y + second.y) / 2 - box.top;
       const cam = cameraRef.current;
+      const frame = originRef.current;
       pinch.current = {
         dist: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
         zoom: cam.zoom,
-        worldX: (cam.x + midX) / cam.zoom,
-        worldY: (cam.y + midY) / cam.zoom,
+        worldX: (cam.x + midX) / cam.zoom + frame.x,
+        worldY: (cam.y + midY) / cam.zoom + frame.y,
       };
       return;
     }
@@ -1048,10 +1217,11 @@ export function WallView({
       const midY = (first.y + second.y) / 2 - box.top;
       const distance = Math.max(1, Math.hypot(first.x - second.x, first.y - second.y));
       const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pinchState.zoom * (distance / pinchState.dist)));
+      const frame = originRef.current;
       moveCameraRef.current({
         zoom,
-        x: pinchState.worldX * zoom - midX,
-        y: pinchState.worldY * zoom - midY,
+        x: (pinchState.worldX - frame.x) * zoom - midX,
+        y: (pinchState.worldY - frame.y) * zoom - midY,
       });
       flashZoom(zoom);
       return;
@@ -1157,26 +1327,7 @@ export function WallView({
       return;
     }
     lastClick.current = { id: item.id, index, t: now };
-    setActiveId(item.id);
-    setActiveIndex(index);
-    const box = tile?.getBoundingClientRect();
-    const hostBox = viewportRef.current?.getBoundingClientRect();
-    const cam = cameraRef.current;
-    // 把点击瞬间的卡片矩形还原到绝对世界坐标：重排以它为锚，图片不会搬到固定英雄位。
-    // 卡片 rect 是视口坐标，先减画布左/上边缘换成画布坐标。
-    const worldRect =
-      box && hostBox
-        ? {
-            x: (box.left - hostBox.left + cam.x) / cam.zoom + origin.x,
-            y: (box.top - hostBox.top + cam.y) / cam.zoom + origin.y - verticalSlack / cam.zoom,
-            w: box.width / cam.zoom,
-            h: box.height / cam.zoom,
-          }
-        : undefined;
-    const anchor = worldRect
-      ? { x: worldRect.x + worldRect.w / 2, y: worldRect.y + worldRect.h / 2 }
-      : undefined;
-    onSpotlightChange?.(item, anchor, worldRect, index);
+    spotlightTile(tile ?? null, item, index);
   };
 
   const onPointerCancel = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -1212,11 +1363,16 @@ export function WallView({
         // 锚点用当前相机而非平滑目标：连续捏合时平滑滞后不会让光标下的
         // 世界点漂移；缩放倍率仍累加在目标上。
         const cur = cameraRef.current;
-        const worldX = (cur.x + mx) / cur.zoom;
-        const worldY = (cur.y + my) / cur.zoom;
+        const frame = originRef.current;
+        const worldX = (cur.x + mx) / cur.zoom + frame.x;
+        const worldY = (cur.y + my) / cur.zoom + frame.y;
         const nextZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, cam.zoom * (1 - event.deltaY * 0.0022)));
         setCameraTween(false);
-        glideTo({ zoom: nextZoom, x: worldX * nextZoom - mx, y: worldY * nextZoom - my });
+        glideTo({
+          zoom: nextZoom,
+          x: (worldX - frame.x) * nextZoom - mx,
+          y: (worldY - frame.y) * nextZoom - my,
+        });
         flashZoom(nextZoom);
         return;
       }
@@ -1239,8 +1395,9 @@ export function WallView({
   useEffect(() => {
     if (!onFocusItems) return;
     const timer = window.setTimeout(() => {
-      const top = camera.y / camera.zoom;
-      const bottom = (camera.y + size.h) / camera.zoom;
+      // 与 tile.rect 比较必须是绝对世界坐标：无限空间里加上参考系偏移。
+      const top = camera.y / camera.zoom + origin.y;
+      const bottom = (camera.y + size.h) / camera.zoom + origin.y;
       const center = (top + bottom) / 2;
       const span = Math.max(1, (bottom - top) / 2);
       const pool = infinite
@@ -1261,7 +1418,7 @@ export function WallView({
       onFocusItems(scored.slice(0, 6).map((entry) => entry.item));
     }, 320);
     return () => window.clearTimeout(timer);
-  }, [camera, cellTiles, infinite, layout.tiles, onFocusItems, size.h]);
+  }, [camera, cellTiles, infinite, layout.tiles, onFocusItems, origin.y, size.h]);
 
   const worldStyle = useMemo(
     () => ({
@@ -1269,13 +1426,13 @@ export function WallView({
       width: infinite ? undefined : worldWidth,
       height: infinite ? undefined : Math.max(layout.height, size.h),
       // 画布铺满视口，世界坐标原点就是视口左上角；
-      // origin：rebase 后的世界偏移，卡片按 (rect - origin) 渲染，这里把偏移补回屏幕。
+      // 卡片按 (rect - origin) 落到 DOM，camera 已是相对相机：屏幕 = (rect - origin) * zoom - camera。
       // bounce：撞边界时的纯视觉越界补偿（≤28px），camera 本身始终合法。
       transform:
         'translate3d(' +
-        (-camera.x + origin.x * camera.zoom + bounce.x) +
+        (-camera.x + bounce.x) +
         'px,' +
-        (-camera.y + origin.y * camera.zoom + bounce.y + verticalSlack) +
+        (-camera.y + bounce.y + verticalSlack) +
         'px,0) scale(' +
         camera.zoom +
         ')',
@@ -1291,8 +1448,6 @@ export function WallView({
       cameraTween,
       infinite,
       layout.height,
-      origin.x,
-      origin.y,
       size.h,
       verticalSlack,
       worldWidth,
@@ -1391,6 +1546,8 @@ export function WallView({
     visibleCache.current = { key, tiles: sorted };
     return sorted;
   }, [cellTiles, infinite, layout.tiles, origin.x, origin.y, slice.start, slice.end]);
+  // pushIn 要在详情打开的瞬间拿到当前渲染的卡片；用 ref 读，避免句柄随平移反复重建。
+  renderedRef.current = visible;
 
   const rovingKey = useMemo(() => {
     if (visible.length === 0) return null;
@@ -1427,8 +1584,9 @@ export function WallView({
     const safeRight = size.w - 24;
     const safeTop = 24;
     const safeBottom = size.h - 24;
-    const sx = spotlightHeroRect.x * zoom - cam.x;
-    const sy = verticalSlack + spotlightHeroRect.y * zoom - cam.y;
+    const frame = originRef.current;
+    const sx = (spotlightHeroRect.x - frame.x) * zoom - cam.x;
+    const sy = verticalSlack + (spotlightHeroRect.y - frame.y) * zoom - cam.y;
     const sw = spotlightHeroRect.w * zoom;
     const sh = spotlightHeroRect.h * zoom;
     let x = cam.x;
@@ -1480,8 +1638,9 @@ export function WallView({
   }, [spotlightId, summaryId, onSpotlightChange]);
 
   // 对角线波次从视野左上角起算（不是世界原点）：否则滚到中段换页签时会整屏一起延迟。
-  const waveLeft = camera.x / camera.zoom - origin.x;
-  const waveTop = camera.y / camera.zoom - origin.y;
+  // 传进来的是 DOM 帧 rect（已减 origin），视野左上角在 DOM 帧里就是相对相机 / zoom。
+  const waveLeft = camera.x / camera.zoom;
+  const waveTop = camera.y / camera.zoom;
   const enterDelayOf = (rect: { x: number; y: number }) => {
     if (!enter.on || !enter.wave) return 0;
     const column = Math.max(0, Math.floor((rect.x - waveLeft) / 300));
@@ -1509,6 +1668,10 @@ export function WallView({
       onSummary(item);
     },
     [onSummary],
+  );
+  const handleCardSpotlight = useCallback(
+    (item: WallItem, index: number, tile: HTMLElement) => spotlightTile(tile, item, index),
+    [spotlightTile],
   );
   // 「回到起点」不再是画布上的浮出按钮：功能键统一收进左侧缝（2026-11-09 用户指令），
   // 画布上只留提示与进度，不再放任何操作钮。
@@ -1604,6 +1767,7 @@ export function WallView({
               onFocusIndex={setActiveIndex}
               onOpen={handleCardOpen}
               onSummary={handleCardSummary}
+              onSpotlight={handleCardSpotlight}
               summary={tile.item.id === summaryId}
               onCloseSummary={onCloseSummary}
             />
@@ -1615,10 +1779,10 @@ export function WallView({
           加载态只有一条 1px 进度线，错误时给一句提示 + 重试入口。 */}
       <div className="canvas__hint">
         <span className="canvas__hint--desktop">
-          单击聚焦 · 双击打开 · 拖拽平移 · Ctrl+滚轮缩放 · 右键看概要
+          单击聚焦 · 双击打开 · 拖拽平移 · Ctrl+滚轮缩放 · 右键看概要 · Home 回起点 · R 随机跳一处
         </span>
         <span className="canvas__hint--mobile">
-          轻点聚焦 · 双击打开 · 长按概要 · 双指缩放
+          轻点聚焦 · 双击打开 · 长按概要 · 双指缩放 · 回起点与随机跳在底部「更多」里
         </span>
       </div>
 

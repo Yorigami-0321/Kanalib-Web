@@ -434,6 +434,18 @@ export function layoutCell(spec: CellSpec, b: number, c: number): PlacedTile[] {
   const cell = { b, c };
   const used = new Set<number>();
   const tiles: PlacedTile[] = [];
+  /**
+   * 池子被本格取尽时回绕（硬规则 11：任何池子规模都不留空白带）。
+   * 清空 used 后只保留上一张，避免同一张图与刚放下的那张相邻出现；
+   * 池子小到连这一张都装不下时彻底放开。
+   */
+  const refill = () => {
+    if (used.size < total) return;
+    const last = tiles.length > 0 ? tiles[tiles.length - 1].index : -1;
+    used.clear();
+    if (total >= 3 && last >= 0) used.add(last);
+    if (used.size >= total) used.clear();
+  };
 
   // 窄格子（390 屏）放不下"主图 + 侧栏"，直接走常规排法。
   const wantFeature = innerWidth >= 620 && rng() < 0.3;
@@ -465,6 +477,7 @@ export function layoutCell(spec: CellSpec, b: number, c: number): PlacedTile[] {
         cell,
       });
       const rightX = originX + heroWidth + rowGap;
+      refill();
       pickColumn(
         spec.items,
         rng,
@@ -479,7 +492,9 @@ export function layoutCell(spec: CellSpec, b: number, c: number): PlacedTile[] {
       // 下方按 55/45 拆两条（不够高就只留一条）。
       if (bottomH > rowGap * 3) {
         const first = Math.round((bottomH - rowGap) * 0.55);
+        refill();
         pickStrip(spec.items, rng, { x: originX, y: bottomY, w: innerWidth, h: first }, rowGap, cell, used, tiles);
+        refill();
         pickStrip(
           spec.items,
           rng,
@@ -490,6 +505,7 @@ export function layoutCell(spec: CellSpec, b: number, c: number): PlacedTile[] {
           tiles,
         );
       } else {
+        refill();
         pickStrip(spec.items, rng, { x: originX, y: bottomY, w: innerWidth, h: bottomH }, rowGap, cell, used, tiles);
       }
       return tiles;
@@ -504,6 +520,7 @@ export function layoutCell(spec: CellSpec, b: number, c: number): PlacedTile[] {
   let worldY = originY;
   for (let row = 0; row < rows; row += 1) {
     const rowHeight = (usable * weights[row]) / weightSum;
+    refill();
     pickStrip(spec.items, rng, { x: originX, y: worldY, w: innerWidth, h: rowHeight }, rowGap, cell, used, tiles);
     worldY += rowHeight + rowGap;
   }
@@ -549,6 +566,35 @@ export function cellTilesInView(
     }
   }
   return tiles;
+}
+
+/* ===== 坐标防漂移（§1.1）=====
+ *
+ * 约定：camera 是「相对相机」（px），origin 是参考系偏移（世界单位，整格倍数）。
+ *   绝对相机 = camera + origin * zoom
+ *   DOM 坐标 = 绝对世界坐标 - origin
+ *   屏幕坐标 = (绝对世界坐标 - origin) * zoom - camera
+ * 重定基把 origin 平移整数个格子、camera 反向平移同样的屏幕量，
+ * 于是同一绝对世界点的屏幕坐标不变、可见格子集合不变，只有相机量级回到小区间。
+ */
+
+/** 量级超过 limit 时重定基；返回 null 表示无需处理。 */
+export function rebaseCamera(
+  camera: { x: number; y: number },
+  origin: { x: number; y: number },
+  cellWidth: number,
+  cellHeight: number,
+  zoom: number,
+  limit: number,
+): { camera: { x: number; y: number }; origin: { x: number; y: number } } | null {
+  if (Math.abs(camera.x) < limit && Math.abs(camera.y) < limit) return null;
+  const kx = Math.round(camera.x / (cellWidth * zoom));
+  const ky = Math.round(camera.y / (cellHeight * zoom));
+  if (kx === 0 && ky === 0) return null;
+  return {
+    camera: { x: camera.x - kx * cellWidth * zoom, y: camera.y - ky * cellHeight * zoom },
+    origin: { x: origin.x + kx * cellWidth, y: origin.y + ky * cellHeight },
+  };
 }
 
 /* ===== v6：聚焦挤压（保比例 + 最小短边） =====

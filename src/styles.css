@@ -14,20 +14,16 @@
   --ink-soft: color-mix(in srgb, #f7f4ee 55%, transparent);
   --hairline: color-mix(in srgb, var(--ink) 8%, transparent);
   --accent: #8f8f92;
-  /* 语义色：面板升层、状态点、文字三档。新增代码只从这里取。 */
-  --surface-raised: color-mix(in srgb, var(--bg) 92%, var(--ink));
-  --state: var(--accent);
-  --ink-mute: color-mix(in srgb, var(--ink) 62%, transparent);
+  /* 语义色：次级文字两档（--ink-soft / --ink-dim）。新增代码只从这里取。 */
   --ink-dim: color-mix(in srgb, var(--ink) 72%, transparent);
   /* 字体层级（v3 §2.2）：13 / 15 / 20 / display；micro 只给角标与分组标题。
-     clamp(28px,3vw,44px) 只给详情标题；10px 只给 ≤560 底部条（F-087 §2.2）。 */
+     clamp(28px,3vw,44px) 只给详情标题。 */
   --fs-micro: 11px;
   --fs-body: 13px;
   --fs-lead: 15px;
   --fs-title: 20px;
   --fs-display: clamp(22px, 2vw, 36px);
   --fs-display-lg: clamp(28px, 3vw, 44px);
-  --fs-nav-compact: 10px;
   /* 圆角档：0 / 8 / 12 / 全圆。 */
   --r-0: 0;
   --r-8: 8px;
@@ -37,7 +33,6 @@
   --seam-w: var(--rail-w);
   --seam-h: 0px;
   --panel: 300px;
-  --gap: 8px;
   --ease: cubic-bezier(0.2, 0.7, 0.25, 1);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --cjk: 'Noto Sans CJK SC', 'Source Han Sans SC', 'PingFang SC', 'Hiragino Sans GB',
@@ -94,7 +89,7 @@ body::after {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--accent) 38%, transparent);
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
 }
 
 ::-webkit-scrollbar {
@@ -177,7 +172,14 @@ a {
    状态由 Detail 挂在 <html> 上（React 会重写 .app 的 className）。 */
 html.is-chrome-idle .seam.rail {
   opacity: 0;
+  /* 隐没态必须退出焦点序与可访问树（U5）：只靠 opacity 的话透明导航仍能被 Tab 到。 */
+  visibility: hidden;
   pointer-events: none;
+  transition:
+    background-color 240ms var(--ease),
+    opacity 220ms var(--ease),
+    transform 220ms var(--ease),
+    visibility 0s linear 220ms;
 }
 
 .app.is-detail .seam.rail {
@@ -235,7 +237,7 @@ html.is-chrome-idle .seam.rail {
   z-index: 45;
   padding: 8px 16px;
   transform: translateX(-50%);
-  border: 1px solid color-mix(in srgb, var(--ink) 14.000000000000002%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
   border-radius: var(--r-full);
   background: rgba(8, 8, 10, 0.55);
   color: color-mix(in srgb, var(--ink) 62%, transparent);
@@ -306,8 +308,8 @@ html.is-chrome-idle .seam.rail {
   margin: 0;
   padding: 8px 12px;
   border-radius: var(--r-8);
-  color: #ff9d8f;
-  background: rgba(20, 8, 8, 0.82);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
   font-size: var(--fs-body);
   text-align: center;
   pointer-events: none;
@@ -396,7 +398,6 @@ html.is-chrome-idle .seam.rail {
   margin: 2px 0 6px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 70%, transparent);
   transition: background-color 600ms var(--ease);
 }
 
@@ -408,8 +409,6 @@ html.is-chrome-idle .seam.rail {
   font-weight: 700;
   letter-spacing: 0.3em;
   text-transform: uppercase;
-  writing-mode: vertical-rl;
-  text-orientation: upright;
 }
 
 .seam__nav {
@@ -447,7 +446,6 @@ html.is-chrome-idle .seam.rail {
   font-weight: 700;
   letter-spacing: 0.18em;
   line-height: 1.15;
-  writing-mode: vertical-rl;
 }
 
 .seam__tab:hover {
@@ -501,8 +499,6 @@ html.is-chrome-idle .seam.rail {
   color: color-mix(in srgb, var(--ink) 62%, transparent);
   font-size: var(--fs-micro);
   letter-spacing: 0.04em;
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
 }
 
 .seam__tab--icon {
@@ -622,6 +618,13 @@ html.is-chrome-idle .seam.rail {
   outline-offset: 2px;
 }
 
+/* 按下态（D8）：ink 12% 底。 */
+.panel__chip:active {
+  border-color: color-mix(in srgb, var(--ink) 34%, transparent);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
+}
+
 .panel__keys {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -667,6 +670,12 @@ html.is-chrome-idle .seam.rail {
   background: none;
   color: var(--ink);
   outline: none;
+}
+
+/* 输入框自身不画焦点环，焦点态由整条搜索栏承担（与导航 focus 口径一致）。 */
+.field:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .field input::placeholder {
@@ -839,18 +848,16 @@ html.is-chrome-idle .seam.rail {
   position: absolute;
   top: 0;
   left: 0;
-  will-change: auto;
 }
 
 .tile {
   position: absolute;
   /* 卡片本体不再裁切：概要遮罩要越过裁切边界铺满最外设备像素（见 .tile__media /
      .tile__info 注释）。图片和底部压暗的圆角裁切交给 .tile__media。 */
-  border-radius: var(--r-12);
+  border-radius: var(--r-0);
   background: #101012;
   contain: layout;
   cursor: pointer;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 5.5%, transparent);
   /* 聚焦时卡片在布局里换到更大的 rect：位置/尺寸走 320ms，周围图被平滑挤开。 */
   transition:
     left 320ms var(--ease),
@@ -873,7 +880,7 @@ html.is-chrome-idle .seam.rail {
 }
 
 /* ===== 单击聚焦（v4）：格子/有限墙局部重排，英雄卡占更大的 rect；所有图仍在同一层 ===== */
-/* 聚焦卡保留名称 + 主标签（2026-11-16 决策）；底部压暗随之保留，标题在亮图上仍可读。 */
+/* 聚焦卡是默认隐藏的例外：保留名称 + 主标签与底部压暗，标题在亮图上仍可读。 */
 
 .canvas.is-spotlight .canvas__hint {
   opacity: 0;
@@ -885,7 +892,7 @@ html.is-chrome-idle .seam.rail {
 .tile--spotlight {
   z-index: 3;
   contain: layout;
-  border-radius: var(--r-12);
+  border-radius: var(--r-0);
   /* 放大用稍长、先加速再收住的曲线；收回走基础 320ms，展开从容、收起利落。 */
   transition:
     left 420ms cubic-bezier(0.4, 0, 0.2, 1),
@@ -938,6 +945,10 @@ html.is-chrome-idle .seam.rail {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 20%, transparent);
 }
 
+/* 卡片（.tile）没有 :active 按下态：Wall 的 onPointerDown 会 setPointerCapture 到画布，
+   激活状态被画布抢走，实测 .tile 永不进入 :active（CDP 与真实输入同一路径）。
+   要给卡片加按下反馈得用 JS 状态类（pointerdown 时标记 downTile），不在本轮 D8 范围。 */
+
 /* 聚焦卡的「打开」按钮：进详情（等同双击）。交互控件不透给画布手势（Wall.tsx 的 INTERACTIVE 判定）。 */
 .tile__open {
   position: absolute;
@@ -951,7 +962,7 @@ html.is-chrome-idle .seam.rail {
   border-radius: var(--r-full);
   color: #fff;
   background: rgba(10, 10, 12, 0.72);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 28.000000000000004%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 28%, transparent);
   font-size: var(--fs-body);
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -1169,8 +1180,8 @@ html.is-chrome-idle .seam.rail {
   -webkit-line-clamp: 2;
 }
 
-/* 硬规则 4（lead 裁定口径）：标题常驻合规，藏的是分辨率 · 星级这一行。
-   默认不可见，hover / 键盘焦点 / 当前项时淡入；只动 opacity（规则 9）。 */
+/* 硬规则 4：默认只出图。分辨率 · 星级这一行与标题、角标一起隐藏，
+   hover / 键盘焦点 / 当前项 / 聚焦卡时淡入；只动 opacity（规则 9）。 */
 .tile__copy small {
   overflow: hidden;
   color: rgba(255, 255, 255, 0.66);
@@ -1187,6 +1198,31 @@ html.is-chrome-idle .seam.rail {
   opacity: 1;
 }
 
+/* 硬规则 4：默认只出图。底部压暗、角标、标题都在 hover / 键盘焦点 / 当前项 / 聚焦卡时
+   淡入；概要态由 .tile__info 承担，卡面这三层保持隐藏。只动 opacity（规则 9），
+   不改 display——文字仍留在可访问树里。 */
+.tile__shade,
+.tile__chip,
+.tile__copy strong {
+  opacity: 0;
+  transition: opacity 160ms var(--ease);
+}
+
+.tile:hover .tile__shade,
+.tile:focus-visible .tile__shade,
+.tile[data-current='true'] .tile__shade,
+.tile--spotlight .tile__shade,
+.tile:hover .tile__chip,
+.tile:focus-visible .tile__chip,
+.tile[data-current='true'] .tile__chip,
+.tile--spotlight .tile__chip,
+.tile:hover .tile__copy strong,
+.tile:focus-visible .tile__copy strong,
+.tile[data-current='true'] .tile__copy strong,
+.tile--spotlight .tile__copy strong {
+  opacity: 1;
+}
+
 .tile__fallback {
   display: grid;
   width: 100%;
@@ -1198,7 +1234,7 @@ html.is-chrome-idle .seam.rail {
 }
 
 /* 提示条：首屏短暂出现一次就淡出（硬规则 1：不常显），淡出后 visibility:hidden
-   连命中区一起收掉；窄屏直接不出现（D4：390 下贴右缘会裁字、压内容）。 */
+   连命中区一起收掉；≤760 不是不出现，而是换成触屏文案、仍然只短暂出现（见下方窄屏断点）。 */
 .canvas__hint {
   position: fixed;
   right: 18px;
@@ -1207,7 +1243,7 @@ html.is-chrome-idle .seam.rail {
   max-width: min(58ch, calc(100vw - var(--seam-w) - 36px));
   padding: 6px 12px;
   border-radius: var(--r-full);
-  color: color-mix(in srgb, var(--ink) 55.00000000000001%, transparent);
+  color: color-mix(in srgb, var(--ink) 55%, transparent);
   background: rgba(10, 10, 12, 0.5);
   font-size: var(--fs-micro);
   letter-spacing: 0.04em;
@@ -1486,7 +1522,7 @@ html.is-chrome-idle .seam.rail {
 
 .tile__info-tags {
   overflow: hidden;
-  color: color-mix(in srgb, var(--accent) 80%, var(--ink));
+  color: color-mix(in srgb, var(--ink) 80%, transparent);
   font-size: var(--fs-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1568,7 +1604,7 @@ html.is-chrome-idle .seam.rail {
   border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
   border-radius: var(--r-full);
   color: color-mix(in srgb, var(--ink) 78%, transparent);
-  background: color-mix(in srgb, var(--ink) 7.000000000000001%, transparent);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
   font-size: var(--fs-body);
   line-height: 1.6;
   cursor: pointer;
@@ -1583,7 +1619,7 @@ html.is-chrome-idle .seam.rail {
 .wallhead__query:hover {
   color: #fff;
   border-color: color-mix(in srgb, var(--ink) 24%, transparent);
-  background: color-mix(in srgb, var(--ink) 14.000000000000002%, transparent);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 
 .wallhead__query-text {
@@ -1600,134 +1636,10 @@ html.is-chrome-idle .seam.rail {
   line-height: 1;
 }
 
-/* ===== 标签总览 ===== */
-
-.tags {
-  padding: 18px 22px 60px;
-  /* Q4：总览/二级墙直接切页，加 350ms 淡入；不做页面之间的位移。 */
-  animation: page-in 350ms var(--ease);
-}
-
 @keyframes page-in {
   from {
     opacity: 0;
   }
-}
-
-.tags__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 2px 2px 14px;
-}
-
-.tags__title {
-  margin: 0;
-  font-size: var(--fs-title);
-  font-weight: 500;
-}
-
-.tags__sub {
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: var(--fs-body);
-}
-
-.tags__group + .tags__group {
-  margin-top: 26px;
-}
-
-.tags__group-title {
-  margin: 0 0 10px;
-  color: var(--ink-soft);
-  font-size: var(--fs-micro);
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.tags__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 10px;
-}
-
-.tags__empty {
-  margin-top: 40px;
-  color: var(--ink-soft);
-}
-
-.tagcard {
-  position: relative;
-  display: block;
-  padding: 0;
-  overflow: hidden;
-  aspect-ratio: 4 / 5;
-  border-radius: var(--r-12);
-  background: #0f0f12;
-  text-align: left;
-  transition:
-    transform 260ms var(--ease),
-    filter 260ms var(--ease);
-}
-
-.tagcard:hover {
-  transform: translateY(-2px);
-  filter: saturate(1.06) brightness(1.06);
-}
-
-.tagcard__img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transition: transform 700ms var(--ease);
-}
-
-.tagcard:hover .tagcard__img {
-  transform: scale(1.045);
-}
-
-.tagcard__blank {
-  display: block;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(160deg, #17171a, #0c0c0e);
-}
-
-.tagcard__shade {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(
-    180deg,
-    rgba(0, 0, 0, 0.4) 0%,
-    rgba(0, 0, 0, 0.06) 30%,
-    rgba(0, 0, 0, 0.55) 74%,
-    rgba(0, 0, 0, 0.86) 100%
-  );
-}
-
-.tagcard__body {
-  position: absolute;
-  right: 13px;
-  bottom: 12px;
-  left: 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tagcard__name {
-  overflow: hidden;
-  color: #fff;
-  font-size: var(--fs-lead);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  text-overflow: ellipsis;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
-  white-space: nowrap;
 }
 
 /* ===== 详情：全屏视觉 ===== */
@@ -1800,14 +1712,6 @@ html.is-chrome-idle .seam.rail {
     --rail-w: 60px;
   }
 
-  .tags {
-    padding: 12px 10px 48px;
-  }
-
-  .tags__grid {
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 8px;
-  }
 }
 
 @media (max-width: 760px) {
@@ -1948,7 +1852,6 @@ html.is-chrome-idle .seam.rail {
     /* F-087 §2.2：≤760 保留文字，按导航基线 13px；≤560 由 sidebar.css 收到 10px。 */
     font-size: var(--fs-body);
     letter-spacing: 0.02em;
-    writing-mode: horizontal-tb;
   }
 
   .seam.rail .seam__tab.is-on::after {
@@ -1988,16 +1891,10 @@ html.is-chrome-idle .seam.rail {
 
   .seam.rail .seam__count {
     display: block;
-    writing-mode: horizontal-tb;
   }
 
   .seam.rail .seam__foot-actions {
     gap: 4px;
-  }
-
-  /* ≤560px 一行放不下七个带字的 tab：收成纯图标，横向可滚作为兜底。 */
-  .seam.rail .seam__nav .seam__label {
-    display: none;
   }
 }
 
@@ -2047,12 +1944,6 @@ html.is-chrome-idle .seam.rail {
 
 .app.is-mono .tile:hover .tile__img.is-loaded {
   filter: grayscale(1) contrast(1.04);
-}
-
-.app .tagcard__img {
-  transition:
-    transform 700ms var(--ease),
-    filter 300ms var(--ease);
 }
 
 @media (prefers-reduced-motion: reduce) {

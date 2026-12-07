@@ -184,6 +184,16 @@ const ICON_CROSSHAIR = (
   </Icon>
 );
 
+/** 随机跳一处：骰子。跳到远处随机格子，起点仍由「回到起点」负责。 */
+const ICON_DICE = (
+  <Icon>
+    <rect x="4" y="4" width="16" height="16" rx="3" />
+    <circle cx="9" cy="9" r="1" fill="currentColor" />
+    <circle cx="15" cy="15" r="1" fill="currentColor" />
+    <circle cx="12" cy="12" r="1" fill="currentColor" />
+  </Icon>
+);
+
 const ICON_BACK = (
   <Icon>
     <path d="M19 12H5" />
@@ -235,7 +245,7 @@ export type RailView =
   | 'groups'
   | 'group';
 
-/** 视图操作（墙页）：缩放与回到起点。离开墙页传 null，整组不渲染。 */
+/** 视图操作（墙页）：缩放、回到起点与随机跳一处。离开墙页传 null，整组不渲染。 */
 export interface CanvasOps {
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -243,6 +253,8 @@ export interface CanvasOps {
   onHome: () => void;
   /** 按钮语义随世界形态变：无限是“回到起点”，有限是“回到顶部”。 */
   homeTitle: string;
+  /** 随机跳一处：只在无限空间提供（有限世界没有“远处”可跳）。 */
+  onRandom?: () => void;
 }
 
 /** 详情操作（详情页）：返回 / 翻页 / 序号。离开详情传 null。 */
@@ -681,9 +693,14 @@ export function Sidebar({
             <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomReset} title="缩放复位（100%）" aria-label="缩放复位（100%）">
               {ICON_FIT}
             </button>
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onHome} title={canvas.homeTitle} aria-label={canvas.homeTitle}>
+            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onHome} title={canvas.homeTitle} aria-label={canvas.homeTitle} aria-keyshortcuts="Home">
               {ICON_CROSSHAIR}
             </button>
+            {canvas.onRandom ? (
+              <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onRandom} title="随机跳一处（R）" aria-label="随机跳一处" aria-keyshortcuts="R">
+                {ICON_DICE}
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -867,10 +884,26 @@ export function Sidebar({
                       {ICON_FIT}
                       <span className="seam__label">复位</span>
                     </button>
-                    <button type="button" className="seam__tab rail__more-item" onClick={canvas.onHome} title={canvas.homeTitle} aria-label={canvas.homeTitle}>
+                    <button type="button" className="seam__tab rail__more-item" onClick={canvas.onHome} title={canvas.homeTitle} aria-label={canvas.homeTitle} aria-keyshortcuts="Home">
                       {ICON_CROSSHAIR}
                       <span className="seam__label">回起点</span>
                     </button>
+                    {canvas.onRandom ? (
+                      <button
+                        type="button"
+                        className="seam__tab rail__more-item"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          canvas.onRandom?.();
+                        }}
+                        title="随机跳一处（R）"
+                        aria-label="随机跳一处"
+                        aria-keyshortcuts="R"
+                      >
+                        {ICON_DICE}
+                        <span className="seam__label">随机跳</span>
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               ) : null}

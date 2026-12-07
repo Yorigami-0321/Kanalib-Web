@@ -33,8 +33,6 @@
   font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.18em;
-  writing-mode: horizontal-tb;
-  text-orientation: mixed;
 }
 
 .app .seam.rail .seam__nav {
@@ -83,7 +81,6 @@
   letter-spacing: 0;
   line-height: 1.4;
   white-space: nowrap;
-  writing-mode: horizontal-tb;
 }
 
 .app .seam.rail .seam__tab::before {
@@ -190,8 +187,6 @@
 }
 
 .app .seam.rail .seam__count {
-  writing-mode: horizontal-tb;
-  text-orientation: mixed;
   white-space: nowrap;
 }
 
@@ -299,9 +294,6 @@
   letter-spacing: 0.02em;
   line-height: 1.2;
   white-space: nowrap;
-  /* 浮层已挂在 nav 之外，继承不到 .seam.rail 的横排覆盖，这里显式声明。 */
-  writing-mode: horizontal-tb;
-  text-orientation: mixed;
 }
 
 .app .rail__more-foot {

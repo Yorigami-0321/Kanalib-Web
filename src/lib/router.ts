@@ -22,6 +22,12 @@ export interface UiParams {
   sort: SortParam;
   mono: boolean;
   matte: boolean;
+  /**
+   * 显式指定的顺序/布局种子（`?seed=123`）。只在 URL 上给了才有值：
+   * 用于让在线探针的墙可复现（否则每次加载都随机，选卡与邻图组合随之变化）。
+   * 没给时保持 undefined —— 绝不能把随机种子写回 URL，那会让刷新得到同一个顺序。
+   */
+  seed?: number;
 }
 
 const SORTS: readonly SortParam[] = ['random', 'time', 'name', 'stars'];
@@ -47,6 +53,13 @@ function flag(value: string | null): boolean {
   return value !== '0' && value.toLowerCase() !== 'false';
 }
 
+/** 只接受非负整数种子；其它取值一律当作没给（保持随机）。 */
+function seedParam(value: string | null): number | undefined {
+  if (value === null || !/^\d{1,10}$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed <= 0x7fffffff ? parsed : undefined;
+}
+
 export function parseUiParams(hash: string): UiParams {
   const { params } = splitHash(hash);
   const sortRaw = params.get('sort');
@@ -56,6 +69,7 @@ export function parseUiParams(hash: string): UiParams {
     sort,
     mono: flag(params.get('mono')),
     matte: flag(params.get('matte')),
+    seed: seedParam(params.get('seed')),
   };
 }
 
@@ -65,11 +79,12 @@ function uiQuery(ui: UiParams): string {
   if (ui.sort !== 'random') params.set('sort', ui.sort);
   if (ui.mono) params.set('mono', '1');
   if (ui.matte) params.set('matte', '1');
+  if (ui.seed !== undefined) params.set('seed', String(ui.seed));
   const search = params.toString();
   return search.length > 0 ? '?' + search : '';
 }
 
-/** 目标路径 + 当前浏览状态。所有跳转都保留 q/sort/mono/matte。 */
+/** 目标路径 + 当前浏览状态。所有跳转都保留 q/sort/mono/matte/seed。 */
 function withUi(href: string): string {
   const path = splitHash(href).path || '/';
   return '#' + path + uiQuery(parseUiParams(window.location.hash));
@@ -83,7 +98,7 @@ let lastWritten = typeof window === 'undefined' ? '' : window.location.hash;
  * 收藏总览/收藏墙（#/favs、#/fav）、分级总览/分级墙（#/ratings、#/r/<G|S|Q|E>）、
  * 分组总览/分组墙（#/groups、#/g/<group>）、详情（#/d/<id>）。
  * 其余非空路径归入 notfound，由 App 渲染轻量缺失页，不再静默回落首页。
- * query 部分（q/sort/mono/matte）由 `parseUiParams` 处理，不参与路径匹配。
+ * query 部分（q/sort/mono/matte/seed）由 `parseUiParams` 处理，不参与路径匹配。
  */
 export function parseRoute(hash: string): Route {
   const clean = splitHash(hash).path;
@@ -170,7 +185,7 @@ export function replaceNavigate(href: string): void {
   window.dispatchEvent(new Event(ROUTE_CHANGE));
 }
 
-/** 把 q/sort/mono/matte 写回当前 hash（replace，不产生历史条目）。 */
+/** 把 q/sort/mono/matte/seed 写回当前 hash（replace，不产生历史条目）。 */
 export function writeUiParams(ui: UiParams): void {
   const path = splitHash(window.location.hash).path || '/';
   const query = uiQuery(ui);

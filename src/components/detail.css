@@ -40,7 +40,6 @@
   inset: 0;
   display: flex;
   transform: translateX(-100%);
-  will-change: transform;
 }
 
 /* 滑动时长与图片位置/尺寸过渡统一到 420ms（P2-1），commitSlide 仍由 animationend 驱动。 */
@@ -155,8 +154,7 @@
   left: 0;
   z-index: 4;
   height: 2px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, #fff), var(--accent));
-  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--accent);
   transform-origin: 0 50%;
   animation: play-progress 4200ms linear forwards;
 }
@@ -351,7 +349,12 @@
 html.is-chrome-idle .view--detail .view__chrome,
 .app.is-immersive .view--detail .view__chrome {
   opacity: 0;
+  /* 淡出结束后才退出焦点序与可访问树：只靠 opacity 的话看不见的按钮仍能被 Tab 到。 */
+  visibility: hidden;
   pointer-events: none;
+  transition:
+    opacity 420ms var(--ease),
+    visibility 0s linear 420ms;
 }
 
 /* 抽屉打开时：图上工具 / 翻页热区 / 胶卷让位，避免和右侧抽屉打架；
@@ -396,7 +399,7 @@ html.is-chrome-idle .view--detail .view__chrome,
 .view--detail .view__tool:hover,
 .view--detail .view__tool.is-on {
   color: #fff;
-  background: color-mix(in srgb, var(--ink) 14.000000000000002%, transparent);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 
 .view--detail .view__tool:focus-visible {
@@ -406,7 +409,7 @@ html.is-chrome-idle .view--detail .view__chrome,
 
 .view--detail .view__tool--close:hover {
   color: #fff;
-  background: rgba(220, 70, 70, 0.35);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
 }
 
 /* 左右边缘翻页热区：半透明箭头，鼠标靠近才显形。 */
@@ -477,6 +480,7 @@ html.is-chrome-idle .view--detail .view__chrome,
 }
 
 .view--detail .view__filmstrip-item {
+  position: relative;
   flex: 0 0 auto;
   width: 46px;
   height: 46px;
@@ -488,6 +492,21 @@ html.is-chrome-idle .view--detail .view__chrome,
   cursor: pointer;
   opacity: 0.62;
   transition: opacity 200ms var(--ease), transform 200ms var(--ease), border-color 200ms var(--ease);
+}
+
+/* 按下态（D8）：ink 12% 底走伪元素覆盖层——inset 阴影会被 img 盖住。 */
+.view--detail .view__filmstrip-item::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease);
+}
+
+.view--detail .view__filmstrip-item:active::after {
+  opacity: 1;
 }
 
 .view--detail .view__filmstrip-item img {
@@ -503,9 +522,9 @@ html.is-chrome-idle .view--detail .view__chrome,
 }
 
 .view--detail .view__filmstrip-item.is-current {
-  border-color: color-mix(in srgb, var(--accent) 75%, #fff);
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
   opacity: 1;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 .view--detail .view__filmstrip-item:focus-visible {
@@ -517,6 +536,19 @@ html.is-chrome-idle .view--detail .view__chrome,
   .view--detail .view__chrome,
   .view--detail .view__filmstrip-item {
     transition: none;
+  }
+
+  /* 翻页只关位移：轨道留在中间那格，换成 180ms 淡入。
+     animationend 仍会触发 commitSlide（它不看动画名），翻页机制不变。 */
+  .view--detail .view__track--next,
+  .view--detail .view__track--prev {
+    animation: pane-fade 180ms linear both;
+  }
+}
+
+@keyframes pane-fade {
+  from {
+    opacity: 0;
   }
 }
 

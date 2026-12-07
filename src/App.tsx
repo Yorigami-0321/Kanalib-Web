@@ -186,7 +186,14 @@ export function App() {
   const [searchPhase, setSearchPhase] = useState<SearchIndexPhase>('idle');
   const [searchRecords, setSearchRecords] = useState<ReadonlyMap<string, SearchRecord> | null>(null);
   const searchRequested = useRef(false);
-  const [orderSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff));
+  /**
+   * URL 上显式给的种子（`?seed=123`，探针/调试用）。只在给了的时候才回写 hash，
+   * 随机种子绝不写回 —— 否则用户每次刷新都得到同一个顺序。
+   */
+  const [uiSeed] = useState(() => parseUiParams(window.location.hash).seed);
+  const [orderSeed] = useState(
+    () => uiSeed ?? Math.floor(Math.random() * 0x7fffffff),
+  );
   const gestureDebug = useMemo(
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('gestures'),
     [],
@@ -286,8 +293,8 @@ export function App() {
 
   // 浏览状态写进 hash query：replace 不产生历史条目，刷新/分享即可恢复。
   useEffect(() => {
-    writeUiParams({ q: filters.query, sort, mono, matte });
-  }, [filters.query, sort, mono, matte]);
+    writeUiParams({ q: filters.query, sort, mono, matte, seed: uiSeed });
+  }, [filters.query, sort, mono, matte, uiSeed]);
 
   // 前进/后退或手改地址：把 URL 上的 q/sort/mono/matte 喂回状态。
   const applyUiParams = useCallback((ui: UiParams) => {
@@ -909,6 +916,8 @@ export function App() {
   const handleFocusItems = useCallback((items: WallItem[]) => setFocusItems(items), []);
 
   // 首页：视野里权重最高的几张按 OKLCH 平均。其余入口用各自封面（Q7a C）。
+  // 渐进取样：拿到第一张就写强调色变量，后续每张再精修一次。顺序 await 全部 6 张
+  // 才写一次的话，弱网下要等所有 t256 都回来（实测 74 张卡全加载完才出强调色）。
   useEffect(() => {
     if (route.view !== 'wall' || spotlightItem || focusItems.length === 0) return;
     let alive = true;
@@ -917,11 +926,12 @@ export function App() {
       for (let index = 0; index < focusItems.length; index += 1) {
         const item = focusItems[index];
         const hex = await accentOf(item.id, tierUrl(wall.paths, 't256', item.id));
-        if (hex) sampled.push({ hex, weight: focusItems.length - index });
+        if (!alive) return;
+        if (!hex) continue;
+        sampled.push({ hex, weight: focusItems.length - index });
+        const blended = blendAccents(sampled);
+        if (blended) document.documentElement.style.setProperty('--accent', blended);
       }
-      if (!alive) return;
-      const blended = blendAccents(sampled);
-      if (blended) document.documentElement.style.setProperty('--accent', blended);
     })();
     return () => {
       alive = false;
@@ -1023,6 +1033,8 @@ export function App() {
       setDetailInfoHidden(true);
       setImmersive(false);
       returnFocusId.current = item.id;
+      // 墙不卸载：相机先推近到这张卡，详情盖在同一空间上（U2）。
+      wallControls.current?.pushIn(item.id);
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (origin && !reduced) {
         // 图全宽：展开落点就是整屏 contain，不再为检查器让位。
@@ -1127,6 +1139,14 @@ export function App() {
     navigate(listHref.current);
   }, []);
 
+  // 离开详情（返回按钮、浏览器后退、点侧栏入口都算）就把相机拉回打开前的位置。
+  // 挂在路由上而不是返回按钮上：浏览器后退不会走 handleBack。
+  const wasDetail = useRef(false);
+  useEffect(() => {
+    if (wasDetail.current && !detailId) wallControls.current?.pullBack();
+    wasDetail.current = Boolean(detailId);
+  }, [detailId]);
+
   const handleHome = useCallback(() => {
     setFilters(EMPTY_FILTERS);
     setSpotlightItem(null);
@@ -1195,6 +1215,8 @@ export function App() {
               wallControls.current?.goHome();
             },
             homeTitle: infiniteWall ? '回到起点（Home）' : '回到顶部（Home）',
+            // 随机跳一处只在无限空间提供：有限世界没有"远处"可跳。
+            onRandom: infiniteWall ? () => wallControls.current?.jumpRandom() : undefined,
           }
         : null,
     [infiniteWall, isWallCanvas],
@@ -1332,6 +1354,52 @@ export function App() {
       }
     : null;
 
+  // 详情打开期间墙保持挂载（U2）：props 冻结在打开那一刻，墙不再重排，
+  // 只由相机推近/拉回；inert 让它退出焦点序与指针命中。
+  const wallRoute =
+    route.view === 'wall' ||
+    route.view === 'tag' ||
+    route.view === 'fav' ||
+    route.view === 'rating' ||
+    route.view === 'group';
+  const wallProps = {
+    items: shown,
+    paths: wall.paths,
+    phase: wall.phase,
+    hasMore: wall.hasMore && !selectionComplete,
+    resetKey: signature,
+    filtered,
+    infinite: infiniteWall,
+    ready: serverMode || allLoaded || atEnd,
+    selecting: selectiveActive
+      ? !selectionComplete
+      : selectiveHold || (needAll && !allLoaded && !atEnd),
+    worldSeed: orderSeed,
+    stableAppend: route.view === 'wall' && sort === 'random' && !queryActive,
+    tagCounts,
+    activeTag: route.view === 'tag' ? route.tag : null,
+    emptyText,
+    emptyHint,
+    emptyAction,
+    spotlightId: spotlightItem?.id ?? null,
+    spotlightIndex,
+    spotlightAnchor,
+    spotlightAnchorRect: spotlightRect,
+    onSpotlightChange: handleSpotlight,
+    onLoadMore: handleLoadMore,
+    onOpen: handleOpen,
+    onSummary: handleSummary,
+    summaryId,
+    onCloseSummary: handleCloseSummary,
+    controlsRef: wallControls,
+    onFocusItems: handleFocusItems,
+    onRetry: wall.retry,
+  };
+  const wallPropsRef = useRef<typeof wallProps | null>(null);
+  if (wallRoute) wallPropsRef.current = wallProps;
+  const wallPropsForRender = wallRoute ? wallProps : wallPropsRef.current;
+  const showWall = wallRoute || (Boolean(detailId) && wallPropsForRender !== null);
+
   return (
     <div
       className={
@@ -1377,6 +1445,34 @@ export function App() {
       />
 
       <main className="stage" id="wall-main" tabIndex={-1}>
+        {showWall && wallPropsForRender ? (
+          <div className="stage__wall" inert={Boolean(detailId)}>
+            {!wallHead ? <h1 className="sr-only">图片墙</h1> : null}
+            {wallHead ? (
+              <header className="wallhead">
+                <h1 className="wallhead__title">{wallHead.title}</h1>
+                <span className="wallhead__count">{formatCount(wallHead.count)} 张</span>
+                {queryActive ? (
+                  <button
+                    type="button"
+                    className="wallhead__query"
+                    title="清除搜索"
+                    aria-label={`清除搜索：${filters.query.trim()}`}
+                    onClick={() => setFilters((prev) => ({ ...prev, query: '' }))}
+                  >
+                    <span className="wallhead__query-text">{filters.query.trim()}</span>
+                    <span className="wallhead__query-x" aria-hidden="true">
+                      ×
+                    </span>
+                  </button>
+                ) : null}
+              </header>
+            ) : null}
+
+            <WallView {...wallPropsForRender} suspended={Boolean(detailId)} />
+          </div>
+        ) : null}
+
         {detailId ? (
           detailItem ? (
             <Detail
@@ -1478,71 +1574,11 @@ export function App() {
             }
             onOpen={handleOpenBucket}
           />
-        ) : (
-          <>
-            {!wallHead ? <h1 className="sr-only">图片墙</h1> : null}
-            {wallHead ? (
-              <header className="wallhead">
-                <h1 className="wallhead__title">{wallHead.title}</h1>
-                <span className="wallhead__count">{formatCount(wallHead.count)} 张</span>
-                {queryActive ? (
-                  <button
-                    type="button"
-                    className="wallhead__query"
-                    title="清除搜索"
-                    aria-label={`清除搜索：${filters.query.trim()}`}
-                    onClick={() => setFilters((prev) => ({ ...prev, query: '' }))}
-                  >
-                    <span className="wallhead__query-text">{filters.query.trim()}</span>
-                    <span className="wallhead__query-x" aria-hidden="true">
-                      ×
-                    </span>
-                  </button>
-                ) : null}
-              </header>
-            ) : null}
-
-            <WallView
-              items={shown}
-              paths={wall.paths}
-              phase={wall.phase}
-              hasMore={wall.hasMore && !selectionComplete}
-              resetKey={signature}
-              filtered={filtered}
-              infinite={infiniteWall}
-              ready={serverMode || allLoaded || atEnd}
-              selecting={
-                selectiveActive
-                  ? !selectionComplete
-                  : selectiveHold || (needAll && !allLoaded && !atEnd)
-              }
-              worldSeed={orderSeed}
-              stableAppend={route.view === 'wall' && sort === 'random' && !queryActive}
-              tagCounts={tagCounts}
-              activeTag={route.view === 'tag' ? route.tag : null}
-              emptyText={emptyText}
-              emptyHint={emptyHint}
-              emptyAction={emptyAction}
-              spotlightId={spotlightItem?.id ?? null}
-              spotlightIndex={spotlightIndex}
-              spotlightAnchor={spotlightAnchor}
-              spotlightAnchorRect={spotlightRect}
-              onSpotlightChange={handleSpotlight}
-              onLoadMore={handleLoadMore}
-              onOpen={handleOpen}
-              onSummary={handleSummary}
-              summaryId={summaryId}
-              onCloseSummary={handleCloseSummary}
-              controlsRef={wallControls}
-              onFocusItems={handleFocusItems}
-              onRetry={wall.retry}
-            />
-          </>
-        )}
+        ) : null}
 
         {wall.error ? (
           <p className="app__error">
-            图片库暂时无法加载，请稍后重试。
+            出错了：图片库暂时无法加载，请稍后重试。
           </p>
         ) : null}
       </main>

@@ -84,6 +84,21 @@ export function displayTag(name: string): string {
   return name.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim() || name;
 }
 
+/**
+ * 文件名是否「不透明」：没有可读语义（纯数字 / 哈希 / 带前后缀或混入个别字符的哈希）。
+ * 命中时卡面与详情都不把它当标题，避免整屏哈希与 44px 的无意义大标题；
+ * 完整文件名仍留在检查器与 title/aria-label 里。
+ */
+export function isOpaqueName(base: string): boolean {
+  if (!base) return false;
+  if (/^\d{10,13}$/.test(base)) return true;
+  if (/^[a-f0-9]{16,}(?:[_-]raw)?$/i.test(base)) return true;
+  // 含 ≥12 位连续 hex 段、且段外只剩少量字母：maomi_<hash>、<hash>_raw、<hash> 混入个别字母。
+  if (!/[0-9a-f]{12,}/i.test(base)) return false;
+  const outside = base.replace(/[0-9a-f]{12,}/gi, '').replace(/[^a-z0-9]+/gi, '');
+  return outside.length <= 10;
+}
+
 /** 分组展示名：`作品: honkai_impact_3rd` → `作品 · honkai impact 3rd`。 */
 export function displayGroup(group: string): string {
   if (!group) return '未分组';

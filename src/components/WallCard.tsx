@@ -7,6 +7,7 @@ import {
   formatCount,
   formatDateTime,
   formatSize,
+  isOpaqueName,
   ratingLabel,
 } from '../lib/format';
 import { titleSizeForWidth } from '../lib/world';
@@ -47,6 +48,8 @@ export interface WallCardProps {
    */
   onOpen: (item: WallItem, index: number, origin?: Rect) => void;
   onSummary: (item: WallItem) => void;
+  /** 键盘 Space = 聚焦（指针单击的键盘等价物）；已经聚焦时再按 = 退出聚焦。 */
+  onSpotlight?: (item: WallItem, index: number, tile: HTMLElement) => void;
 }
 
 /** 角标主标签的分类优先级：角色/作品/画师比通用词更能说明这张图。 */
@@ -149,7 +152,7 @@ function cardTitleOf(item: WallItem): { title: string; meta: string | null } {
   // 先从文件名提取常见时间戳（如 Pixiv illust_106877856_20230820_141506.png）。
   const tsFromName = extractTimestampFromFilename(base);
   if (tsFromName) return { title: tsFromName, meta: null };
-  const opaque = /^\d{10,13}$/.test(base) || /^[a-f0-9]{24,}(?:[_-]raw)?$/i.test(base);
+  const opaque = isOpaqueName(base);
   if (opaque && item.mtime) {
     return { title: '', meta: `文件日期 ${formatDateTime(item.mtime).slice(0, 10)}` };
   }
@@ -215,7 +218,8 @@ function focusCardNeighbor(event: React.KeyboardEvent<HTMLElement>): boolean {
 }
 
 /**
- * 画布上的一张卡片：绝对定位，标题常驻在左下角（不是 hover 才出现）。
+ * 画布上的一张卡片：绝对定位，标题与角标默认隐藏，hover / 键盘焦点 / 当前项 /
+ * 聚焦卡时淡入（硬规则 4）。
  * 单击选中（内描边高亮）、双击展开全屏由画布统一判定；这里处理右键概要叠层与键盘激活。
  * 标题字号按卡宽分级（world.titleSizeForWidth），最多两行收尾（photo-wall-v3.md §2.2）。
  * memo：相机平移只改 .world transform，卡片 props 不变时必须跳过重渲染。
@@ -238,6 +242,7 @@ export const WallCard = memo(function WallCard({
   onCloseSummary,
   onOpen,
   onSummary,
+  onSpotlight,
 }: WallCardProps) {
   // 网格用 t256/t512；聚焦时按 sharp 声明换锐利档（t2048/t1024 → t512）。
   const sources = useMemo(
@@ -369,14 +374,21 @@ export const WallCard = memo(function WallCard({
       }}
       onContextMenu={handleContextMenu}
       onKeyDown={(event) => {
+        // 卡内的「打开 / 关闭概要」是真正的 button：按键归它们自己，
+        // 卡片不能再把 Enter/空格抢走（否则 Enter 打开会变成"关概要 + 开详情"）。
+        if (event.target !== event.currentTarget) return;
         if (focusCardNeighbor(event)) return;
         if (event.key !== 'Enter' && event.key !== ' ') return;
         event.preventDefault();
         // 不让方向键/空格冒到画布去触发平移或页面滚动。
         event.stopPropagation();
-        onOpen(item, index);
+        if (event.key === ' ') onSpotlight?.(item, index, event.currentTarget);
+        else onOpen(item, index);
       }}
-      role="button"
+      // 聚焦 / 概要态里卡内有真正的 button，卡片本身退成容器（role=group），
+      // 否则「button 里嵌 button」在可访问树里是非法嵌套。
+      role={spotlight || infoMounted ? 'group' : 'button'}
+      aria-keyshortcuts="Enter Space"
       tabIndex={tabIndex}
       aria-label={ariaLabel}
       title={titleForA11y}
