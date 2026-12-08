@@ -182,10 +182,29 @@ html.is-chrome-idle .seam.rail {
     visibility 0s linear 220ms;
 }
 
+/* 详情页：侧栏默认隐没，避免盖住图片（F-094 N4，2026-12-08 用户拍板「贴边唤出」）。
+   只在指针贴边（桌面左缘 / 窄屏底缘，Detail.tsx 维护 html.is-rail-peek）
+   或键盘焦点进入侧栏（html.is-rail-focus）时浮出；沉浸模式仍然完全隐藏。 */
 .app.is-detail .seam.rail {
+  opacity: 0;
+  /* 隐没态退出焦点序与可访问树：只靠 opacity 的话透明导航仍能被 Tab 到。 */
+  visibility: hidden;
+  pointer-events: none;
   transition:
     background-color 240ms var(--ease),
     opacity 220ms var(--ease),
+    transform 220ms var(--ease),
+    visibility 0s linear 220ms;
+}
+
+html.is-rail-peek .app.is-detail:not(.is-immersive) .seam.rail,
+html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    background-color 240ms var(--ease),
+    opacity 160ms var(--ease),
     transform 220ms var(--ease),
     visibility 0s linear 0s;
 }

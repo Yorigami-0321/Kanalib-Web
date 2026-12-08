@@ -520,6 +520,73 @@ export function Detail({
     };
   }, [infoOpen, immersive, item.id]);
 
+  // F-094 N4：详情里侧栏默认隐没，只在指针贴边（桌面左缘 / 窄屏底缘）或键盘焦点进入时浮出。
+  // 侧栏由 App 渲染、在 Detail 之外，但详情路由的挂载点是这里；状态仍挂 <html>，
+  // 避免被 React 重写 className。样式见 styles.css 的 .app.is-detail .seam.rail。
+  useEffect(() => {
+    const root = document.documentElement;
+    const rail = document.querySelector<HTMLElement>('.seam.rail');
+    if (!rail) return;
+    const narrow = window.matchMedia('(max-width: 760px)');
+    /** 指针离侧栏可见边缘多近算“贴边”（px）。 */
+    const EDGE = 32;
+    let hideTimer = 0;
+
+    const clearHide = () => window.clearTimeout(hideTimer);
+
+    // 不做 getBoundingClientRect：拖动图片时每帧都要跑，读布局太贵。
+    // 指针落在已浮出的侧栏上（target 在 rail 内）即保持；否则按贴边距离判定。
+    const atEdge = (event: PointerEvent) => {
+      if (rail.contains(event.target as Node)) return true;
+      // 窄屏侧栏变底栏：贴近视口底缘唤出；桌面贴近左缘唤出。
+      return narrow.matches ? window.innerHeight - event.clientY <= EDGE : event.clientX <= EDGE;
+    };
+
+    const onPointer = (event: PointerEvent) => {
+      clearHide();
+      root.classList.toggle('is-rail-peek', atEdge(event));
+    };
+    // 触屏没有 hover 的 pointermove：按下时同样判定一次，贴边轻点即可唤出。
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') onPointer(event);
+    };
+    // 键盘：Tab / Shift+Tab 可能把焦点送进侧栏，先同步浮出；焦点没落进侧栏时 1.2s 收回。
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      clearHide();
+      root.classList.add('is-rail-peek');
+      hideTimer = window.setTimeout(() => {
+        if (!rail.contains(document.activeElement)) root.classList.remove('is-rail-peek');
+      }, 1200);
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (rail.contains(event.target as Node)) root.classList.add('is-rail-focus');
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget as Node | null;
+      if (next && rail.contains(next)) return;
+      root.classList.remove('is-rail-focus');
+      root.classList.remove('is-rail-peek');
+    };
+
+    // 捕获阶段挂：详情内的平移/缩放手势可能 stopPropagation，冒泡到 window 就被吞了。
+    window.addEventListener('pointermove', onPointer, { passive: true, capture: true });
+    window.addEventListener('pointerdown', onPointerDown, { passive: true, capture: true });
+    window.addEventListener('keydown', onKeyDown);
+    rail.addEventListener('focusin', onFocusIn);
+    rail.addEventListener('focusout', onFocusOut);
+    return () => {
+      clearHide();
+      root.classList.remove('is-rail-peek');
+      root.classList.remove('is-rail-focus');
+      window.removeEventListener('pointermove', onPointer, { capture: true });
+      window.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      window.removeEventListener('keydown', onKeyDown);
+      rail.removeEventListener('focusin', onFocusIn);
+      rail.removeEventListener('focusout', onFocusOut);
+    };
+  }, []);
+
   // 邻图预取已并入邻屏本身：邻屏 Pane 挂载时就只拉 t512 占位，
   // 这里再 new Image() 拉同一张只会制造重复请求。
 
