@@ -133,6 +133,7 @@ export interface WallViewProps {
   /**
    * 详情盖在墙上面：墙仍挂载（U2），但全局快捷键必须让给详情。
    * `inert` 只挡 DOM 内的焦点与指针，挡不住 window 级 keydown 监听。
+   * 同时冻结渲染集（见 rendered），被盖住期间不再新挂卡。
    */
   suspended?: boolean;
   onFocusItems?: (items: WallItem[]) => void;
@@ -522,11 +523,20 @@ export function WallView({
     (cam: Camera): Camera => {
       // 无限空间不夹取：任一方向都能一直走（规则 11）。
       if (infinite) return cam;
-      const maxX = Math.max(0, worldWidth * cam.zoom - viewWidth);
-      const maxY = Math.max(0, layoutRef.current.height * cam.zoom - size.h);
+      // 侧栏（缝）盖在画布上：世界的左边缘必须能被带到缝的右边缘、下边缘带到缝的上边缘，
+      // 否则有限墙最左那一段内容永远藏在侧栏下面（相机夹不到负值 = 那段内容不可达）。
+      const seamW = seamWidthRef.current;
+      const seamH = seamHeightRef.current;
+      const freeW = Math.max(200, viewWidth - seamW);
+      const worldW = worldWidth * cam.zoom;
+      const maxY = Math.max(0, layoutRef.current.height * cam.zoom - size.h + seamH);
       return {
         zoom: cam.zoom,
-        x: Math.min(maxX, Math.max(0, cam.x)),
+        // 世界比可见区窄时（缩放小于 1）居中摆放，而不是贴着缝左对齐留一大条空白。
+        x:
+          worldW >= freeW
+            ? Math.min(worldW - viewWidth, Math.max(-seamW, cam.x))
+            : (worldW - freeW) / 2 - seamW,
         y: Math.min(maxY, Math.max(0, cam.y)),
       };
     },
@@ -595,7 +605,8 @@ export function WallView({
       return;
     }
     const cam = cameraRef.current;
-    moveCamera({ x: Math.max(0, (worldWidth * cam.zoom - viewWidth) / 2), y: 0, zoom: cam.zoom });
+    // 起点贴缝的右边缘：世界左端从侧栏右侧开始，静止时没有任何卡被侧栏盖住。
+    moveCamera({ x: -seamWidthRef.current, y: 0, zoom: cam.zoom });
   }, [resetKey, onSpotlightChange]);
 
   // 视口变窄/旋转/世界重排后，相机可能留在越界位置（典型症状：390 宽时右侧空一大条）。
@@ -1546,8 +1557,19 @@ export function WallView({
     visibleCache.current = { key, tiles: sorted };
     return sorted;
   }, [cellTiles, infinite, layout.tiles, origin.x, origin.y, slice.start, slice.end]);
+  // 详情盖住墙期间（suspended）冻结渲染集：推近后的视野是打开前视野的子集，
+  // 已渲染的卡足够铺满；冻结后不会新挂卡——卡片是 loading="eager"，新挂一张就回源一次，
+  // 而这些图被不透明的详情盖住、返回时相机又拉回原位，永远看不到（纯浪费）。
+  const frozenVisible = useRef<typeof visible | null>(null);
+  if (!suspended) frozenVisible.current = visible;
+  const rendered = suspended && frozenVisible.current ? frozenVisible.current : visible;
+  // 缩放同样要冻结：displayScale 决定卡面 srcset 的档位（t256 → t512），
+  // 推近会让已在屏的卡整批升档回源，而这些图被详情盖住、永远看不到。
+  const frozenZoom = useRef(camera.zoom);
+  if (!suspended) frozenZoom.current = camera.zoom;
+  const displayScale = suspended ? frozenZoom.current : camera.zoom;
   // pushIn 要在详情打开的瞬间拿到当前渲染的卡片；用 ref 读，避免句柄随平移反复重建。
-  renderedRef.current = visible;
+  renderedRef.current = rendered;
 
   const rovingKey = useMemo(() => {
     if (visible.length === 0) return null;
@@ -1738,7 +1760,7 @@ export function WallView({
         </div>
       ) : awaitingWorld ? null : (
         <div className="world" style={worldStyle}>
-          {visible.map((tile) => (
+          {rendered.map((tile) => (
             <WallCard
               // 卡片身份不能包含 rect：聚焦时卡会换 rect，带坐标的 key 会强制卸载重挂，
               // left/top/width/height 的过渡就永远不会播（“从小到大”会瞬间跳）。
@@ -1747,7 +1769,7 @@ export function WallView({
               index={tile.index}
               paths={paths}
               rect={tile.rect}
-              displayScale={camera.zoom}
+              displayScale={displayScale}
               current={
                 activeIndex != null ? tile.index === activeIndex : tile.item.id === activeId
               }

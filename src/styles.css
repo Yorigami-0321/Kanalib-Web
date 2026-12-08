@@ -871,11 +871,13 @@ html.is-chrome-idle .seam.rail {
 }
 
 /* hover 在滤镜之外补一层很轻的抬升 + 图片放大；通道仍收敛，不做描边/字号变化。
-   不抬 z-index：所有卡片始终在同一层，聚焦靠布局重排而不是叠层。 */
+   不抬 z-index：所有卡片始终在同一层，聚焦靠布局重排而不是叠层。
+   hover 不挂 .tile__ring：底部压暗把卡底压到近黑，2px 纸色内描边在那里会读成
+   一条闪出来的白线（2026-12-08 实机反馈，逐层取证确认；v3 §2.1 的 hover 本来也只要
+   缩放 + 提饱和，不含描边）。 */
 .tile:hover {
   filter: saturate(1.08) brightness(1.05);
   transform: translateY(-2px);
-  /* 描边挪到 .tile__ring（见下），父级只留底部压暗。 */
   box-shadow: inset 0 -44px 60px rgba(0, 0, 0, 0.24);
 }
 
@@ -935,10 +937,6 @@ html.is-chrome-idle .seam.rail {
   border-radius: inherit;
   pointer-events: none;
   transition: box-shadow 240ms var(--ease);
-}
-
-.tile:hover .tile__ring {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 .tile--spotlight .tile__ring {
