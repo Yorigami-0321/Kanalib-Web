@@ -4,7 +4,60 @@
  */
 
 const SAMPLE_SIZE = 16;
-const cache = new Map<string, string | null>();
+const PALETTE_SAMPLE = 24;
+const CACHE_LIMIT = 500;
+const cache = new Map<string, string>();
+const paletteCache = new Map<string, string[]>();
+const accentInflight = new Map<string, Promise<string | null>>();
+const paletteInflight = new Map<string, Promise<string[]>>();
+
+function cacheKey(id: string, url: string): string {
+  return id + '|' + url;
+}
+
+function readLru<V>(store: Map<string, V>, key: string): V | undefined {
+  const value = store.get(key);
+  if (value === undefined) return undefined;
+  // 读一次就刷新 LRU 顺序。
+  store.delete(key);
+  store.set(key, value);
+  return value;
+}
+
+function writeLru<V>(store: Map<string, V>, key: string, value: V): void {
+  store.delete(key);
+  store.set(key, value);
+  while (store.size > CACHE_LIMIT) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
+}
+
+function loadImageElement(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    // 跨源图必须带 CORS 才能读像素；设置失败时由 extract* 的 try/catch 降级。
+    try {
+      img.crossOrigin = 'anonymous';
+    } catch {
+      // 忽略：退回同源读取，污染 canvas 时 extract* 返回 null / []。
+    }
+    const finish = (value: HTMLImageElement | null) => {
+      img.onload = null;
+      img.onerror = null;
+      resolve(value);
+    };
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
+    try {
+      img.src = url;
+    } catch {
+      finish(null);
+    }
+  });
+}
 
 interface Oklch {
   l: number;
@@ -118,22 +171,29 @@ export function extractDominantColor(img: HTMLImageElement): Oklch | null {
   };
 }
 
-/** 取样并缓存；失败返回 null（调用方保留旧值）。 */
+/** 取样并缓存；失败返回 null（调用方保留旧值），失败不进缓存以便重试。 */
 export async function accentOf(id: string, url: string): Promise<string | null> {
-  const cached = cache.get(id);
+  const key = cacheKey(id, url);
+  const cached = readLru(cache, key);
   if (cached !== undefined) return cached;
-  const color = await new Promise<string | null>((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => {
-      const dominant = extractDominantColor(img);
-      resolve(dominant ? clampAccent(dominant) : null);
-    };
-    img.onerror = () => resolve(null);
-    img.src = url;
-  });
-  cache.set(id, color);
-  return color;
+  const inflight = accentInflight.get(key);
+  if (inflight) return inflight;
+  let task: Promise<string | null>;
+  task = (async () => {
+    const img = await loadImageElement(url);
+    if (!img) return null;
+    const dominant = extractDominantColor(img);
+    return dominant ? clampAccent(dominant) : null;
+  })()
+    .then((color) => {
+      if (color !== null) writeLru(cache, key, color);
+      return color;
+    })
+    .finally(() => {
+      if (accentInflight.get(key) === task) accentInflight.delete(key);
+    });
+  accentInflight.set(key, task);
+  return task;
 }
 
 interface WeightedColor {
@@ -168,4 +228,120 @@ export function blendAccents(colors: WeightedColor[]): string | null {
     c: Math.sqrt(a * a + b * b),
     h: ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360,
   });
+}
+
+/** 从缩略图提取最多 5 个视觉区分度高的代表色（OKLCH 分桶聚类）。 */
+export function extractPalette(img: HTMLImageElement, count = 5): string[] {
+  const canvas = document.createElement('canvas');
+  canvas.width = PALETTE_SAMPLE;
+  canvas.height = PALETTE_SAMPLE;
+  const ctx = canvas.getContext('2d', { willReadFrequently: false });
+  if (!ctx) return [];
+  try {
+    ctx.drawImage(img, 0, 0, PALETTE_SAMPLE, PALETTE_SAMPLE);
+  } catch {
+    return [];
+  }
+  let data: Uint8ClampedArray;
+  try {
+    data = ctx.getImageData(0, 0, PALETTE_SAMPLE, PALETTE_SAMPLE).data;
+  } catch {
+    return [];
+  }
+
+  // 按色相（12 桶 + 2 个中性明暗桶）累加统计，轻量零卡顿。
+  interface Bucket {
+    weight: number;
+    r: number;
+    g: number;
+    b: number;
+    l: number;
+    a: number;
+    okb: number;
+  }
+  const buckets = new Map<number, Bucket>();
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const oklch = rgbToOklch(r, g, b);
+    const key = oklch.c < 0.035 ? (oklch.l < 0.5 ? 12 : 13) : Math.floor(oklch.h / 30) % 12;
+    const weight = oklch.c < 0.035 ? 0.45 : 0.7 + oklch.c * 3.5;
+    const hueRad = (oklch.h * Math.PI) / 180;
+    const okA = Math.cos(hueRad) * oklch.c;
+    const okB = Math.sin(hueRad) * oklch.c;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.weight += weight;
+      existing.r += r * weight;
+      existing.g += g * weight;
+      existing.b += b * weight;
+      existing.l += oklch.l * weight;
+      existing.a += okA * weight;
+      existing.okb += okB * weight;
+    } else {
+      buckets.set(key, {
+        weight,
+        r: r * weight,
+        g: g * weight,
+        b: b * weight,
+        l: oklch.l * weight,
+        a: okA * weight,
+        okb: okB * weight,
+      });
+    }
+  }
+
+  const ranked = [...buckets.values()]
+    .sort((left, right) => right.weight - left.weight)
+    .map((bucket) => ({
+      hex: toHex([
+        Math.round(bucket.r / bucket.weight),
+        Math.round(bucket.g / bucket.weight),
+        Math.round(bucket.b / bucket.weight),
+      ]),
+      l: bucket.l / bucket.weight,
+      a: bucket.a / bucket.weight,
+      b: bucket.okb / bucket.weight,
+    }));
+
+  // 去重过近色，保证色板层次分明。
+  const picked: typeof ranked = [];
+  for (const candidate of ranked) {
+    const tooClose = picked.some((chosen) => {
+      const dl = chosen.l - candidate.l;
+      const da = chosen.a - candidate.a;
+      const db = chosen.b - candidate.b;
+      return Math.hypot(dl, da * 1.4, db * 1.4) < 0.13;
+    });
+    if (tooClose) continue;
+    picked.push(candidate);
+    if (picked.length >= count) break;
+  }
+  return picked.map((entry) => entry.hex);
+}
+
+/** 异步提取并缓存作品的 5 色代表色板；空结果不进缓存以便重试。 */
+export async function paletteOf(id: string, url: string): Promise<string[]> {
+  const key = cacheKey(id, url);
+  const cached = readLru(paletteCache, key);
+  if (cached !== undefined) return cached;
+  const inflight = paletteInflight.get(key);
+  if (inflight) return inflight;
+  let task: Promise<string[]>;
+  task = (async () => {
+    const img = await loadImageElement(url);
+    if (!img) return [];
+    return extractPalette(img, 5);
+  })()
+    .then((colors) => {
+      if (colors.length > 0) writeLru(paletteCache, key, colors);
+      return colors;
+    })
+    .finally(() => {
+      if (paletteInflight.get(key) === task) paletteInflight.delete(key);
+    });
+  paletteInflight.set(key, task);
+  return task;
 }

@@ -29,7 +29,7 @@
   --r-8: 8px;
   --r-12: 12px;
   --r-full: 999px;
-  --rail-w: 208px;
+  --rail-w: 156px;
   --seam-w: var(--rail-w);
   --seam-h: 0px;
   --panel: 300px;
@@ -384,6 +384,7 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   bottom: 0;
   left: 0;
   z-index: 40;
+  contain: layout style paint;
   display: flex;
   width: var(--seam-w);
   flex-direction: column;
@@ -407,7 +408,7 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
 /* 鼠标进入时切成薄玻璃，墙透一点出来 */
 .seam:hover {
   background: color-mix(in srgb, var(--bg) 64%, transparent);
-  backdrop-filter: blur(18px);
+  backdrop-filter: blur(12px);
 }
 
 .seam__dot {
@@ -754,13 +755,18 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   flex: none;
   width: 14px;
   height: 14px;
-  border-radius: var(--r-0);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 28%, transparent);
+  transition:
+    box-shadow 160ms var(--ease),
+    background-color 160ms var(--ease);
 }
 
 .list__row.is-on .mark {
   background: var(--accent);
-  box-shadow: none;
+  box-shadow:
+    inset 0 0 0 3px color-mix(in srgb, var(--bg) 92%, var(--ink)),
+    0 0 0 1.5px var(--accent);
 }
 
 /* ===== 按钮原语（DQ-05）=====
@@ -857,6 +863,11 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   cursor: grabbing;
 }
 
+/* 拖拽中关闭卡片命中测试：不再让每帧路过 300+ 张卡的 :hover/重算。 */
+.canvas.is-grabbing .tile {
+  pointer-events: none;
+}
+
 /* 画布本身可 Tab 聚焦（方向键平移）：焦点环画在视口内侧，不然 outline-offset 会跑出屏幕。 */
 .canvas:focus-visible {
   outline: 2px solid var(--accent);
@@ -867,6 +878,7 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   position: absolute;
   top: 0;
   left: 0;
+  will-change: transform;
 }
 
 .tile {
@@ -875,18 +887,12 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
      .tile__info 注释）。图片和底部压暗的圆角裁切交给 .tile__media。 */
   border-radius: var(--r-0);
   background: #101012;
-  contain: layout;
+  contain: layout style;
   cursor: pointer;
   /* 聚焦时卡片在布局里换到更大的 rect：位置/尺寸走 320ms，周围图被平滑挤开。 */
   transition:
-    left 320ms var(--ease),
-    top 320ms var(--ease),
-    width 320ms var(--ease),
-    height 320ms var(--ease),
-    filter 240ms var(--ease),
-    opacity 320ms var(--ease),
-    box-shadow 240ms var(--ease),
-    transform 360ms var(--ease);
+    transform 180ms var(--ease),
+    filter 180ms var(--ease);
 }
 
 /* hover 在滤镜之外补一层很轻的抬升 + 图片放大；通道仍收敛，不做描边/字号变化。
@@ -897,39 +903,201 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
 .tile:hover {
   filter: saturate(1.08) brightness(1.05);
   transform: translateY(-2px);
-  box-shadow: inset 0 -44px 60px rgba(0, 0, 0, 0.24);
 }
 
-/* ===== 单击聚焦（v4）：格子/有限墙局部重排，英雄卡占更大的 rect；所有图仍在同一层 ===== */
-/* 聚焦卡是默认隐藏的例外：保留名称 + 主标签与底部压暗，标题在亮图上仍可读。 */
+.tile.is-pressed:not(.tile--spotlight) {
+  transform: scale(0.985);
+}
+
+/* ===== 浮雕式原位聚焦（Non-Destructive Spatial Spotlight）=====
+   底层无限画布保持零空洞完整形态，周围卡片平滑退入景深暗场，英雄卡原位抬升。 */
+.canvas.is-spotlight .tile:not(.tile--spotlight):hover {
+  filter: none;
+  transform: none;
+}
 
 .canvas.is-spotlight .canvas__hint {
   opacity: 0;
 }
 
-/* 英雄卡：只加内描边和一点内阴影，不引入外发光（规则 6）。 */
-/* 原位放大：英雄卡叠在未重排的邻卡之上，靠 z-index + 投影建立层次；
-   contain 从 paint 降为 layout，否则外层投影会被裁掉。 */
 .tile--spotlight {
-  z-index: 3;
-  contain: layout;
+  z-index: 20;
+  contain: layout style;
   border-radius: var(--r-0);
-  /* 放大用稍长、先加速再收住的曲线；收回走基础 320ms，展开从容、收起利落。 */
   transition:
-    left 420ms cubic-bezier(0.4, 0, 0.2, 1),
-    top 420ms cubic-bezier(0.4, 0, 0.2, 1),
-    width 420ms cubic-bezier(0.4, 0, 0.2, 1),
-    height 420ms cubic-bezier(0.4, 0, 0.2, 1),
-    opacity 320ms var(--ease),
+    left 380ms var(--ease-out),
+    top 380ms var(--ease-out),
+    width 380ms var(--ease-out),
+    height 380ms var(--ease-out),
+    opacity 280ms var(--ease),
     filter 240ms var(--ease),
-    box-shadow 240ms var(--ease);
+    box-shadow 320ms var(--ease);
   box-shadow:
-    0 36px 90px rgba(0, 0, 0, 0.58),
-    inset 0 -80px 100px rgba(0, 0, 0, 0.18);
+    0 40px 110px rgba(0, 0, 0, 0.8),
+    0 12px 32px rgba(0, 0, 0, 0.52);
 }
 
 .tile--spotlight:hover {
   transform: none;
+}
+
+.tile.is-spotlight-anim {
+  transition:
+    left 380ms var(--ease-out),
+    top 380ms var(--ease-out),
+    width 380ms var(--ease-out),
+    height 380ms var(--ease-out),
+    box-shadow 320ms var(--ease),
+    transform 180ms var(--ease),
+    filter 180ms var(--ease);
+}
+
+/* Single composited scrim replaces per-tile filter/opacity animations. */
+.spotlight-scrim {
+  position: absolute;
+  z-index: 15;
+  background: rgba(7, 7, 7, 0.72);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 240ms var(--ease);
+}
+
+.spotlight-scrim.is-on {
+  opacity: 1;
+}
+/* 聚焦卡下方悬浮的 1× 视口玻璃操作栏 */
+.spotlight-dock {
+  position: fixed;
+  z-index: 25;
+  display: flex;
+  max-width: min(720px, calc(100vw - var(--seam-w) - 28px));
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: var(--r-full);
+  background: rgba(12, 12, 15, 0.84);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(18px) saturate(1.15);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  transform: translateX(-50%);
+  animation: spotlight-dock-in 240ms var(--ease-out);
+}
+
+@keyframes spotlight-dock-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.97);
+  }
+}
+
+.spotlight-dock__meta {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.spotlight-dock__title {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spotlight-dock__sub {
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spotlight-dock__tag {
+  flex: none;
+  max-width: 150px;
+  overflow: hidden;
+  padding: 4px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--ink);
+  font-size: var(--fs-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition:
+    background-color 160ms var(--ease),
+    border-color 160ms var(--ease);
+}
+
+.spotlight-dock__tag:hover {
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.spotlight-dock__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.spotlight-dock__btn {
+  display: inline-flex;
+  min-width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 7px;
+  border-radius: var(--r-full);
+  color: color-mix(in srgb, var(--ink) 80%, transparent);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  font-size: var(--fs-body);
+  line-height: 1;
+  transition:
+    background-color 160ms var(--ease),
+    color 160ms var(--ease);
+}
+
+.spotlight-dock__btn--icon {
+  width: 30px;
+  padding: 0;
+}
+
+.spotlight-dock__btn svg {
+  display: block;
+  flex: none;
+}
+
+.spotlight-dock__btn:hover {
+  color: #fff;
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+}
+
+.spotlight-dock__btn.is-on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.spotlight-dock__btn--primary {
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+  color: #fff;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.spotlight-dock__btn--primary:hover {
+  border-color: color-mix(in srgb, var(--ink) 38%, transparent);
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1049,7 +1217,26 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   border-radius: inherit;
 }
 
-.tile:has(.tile__info) .tile__media {
+/* 极微弱空气内棱线：只在白底/亮图贴着 #070707 暗缝时起收口作用，深色图几乎无感。
+   压在 .tile__shade（z-index: 2）之下，hover 压暗出现时不会在底边闪出 1px 亮线。 */
+.tile__media::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 7%, transparent);
+  pointer-events: none;
+  transition: opacity 160ms var(--ease);
+}
+
+.tile:hover .tile__media::after,
+.tile[data-summary='true'] .tile__media::after {
+  opacity: 0;
+}
+
+.tile[data-summary='true'] .tile__media,
+.tile.is-info-mounted .tile__media {
   inset: -1px;
 }
 
@@ -1084,6 +1271,12 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   transform: scale(1.001);
 }
 
+.tile:hover .tile__img,
+.tile--spotlight .tile__img,
+.tile[data-summary='true'] .tile__img {
+  backface-visibility: hidden;
+}
+
 /* 加载骨架：真实图未到之前扫一条低对比高光，避免整面墙先黑一片。
    1.5s 一个循环，只动 background-position，不触发布局。 */
 .tile__media::before {
@@ -1104,7 +1297,7 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   transition: opacity 240ms var(--ease);
 }
 
-.tile__media:has(> img:not(.is-loaded))::before {
+.tile__media.is-loading::before {
   opacity: 1;
   animation: tile-shimmer 1.5s ease-in-out infinite;
 }
@@ -1118,28 +1311,39 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   }
 }
 
-.tile__shade,
+.tile__shade {
+  z-index: 2;
+}
+
 .tile__chip,
 .tile__copy {
-  z-index: 2;
+  z-index: 3;
 }
 
 .tile__shade {
   position: absolute;
-  inset: 0;
+  /* 位于 .tile__media 之外并外扩 1.5px（卡片暗缝为 4px，不触碰邻卡）：
+     在任意缩放倍率（含 <1×）与高 DPI 下均严格包裹 GPU 放大图的 EnclosingIntRect 抗锯齿边缘。 */
+  inset: -1.5px;
+  border-radius: inherit;
   pointer-events: none;
-  /* 亮图上的白标题需要更稳的底部衬托：56% 处 0.24 → 0.31，
-     78% 处补一档 0.62，渐变只作用于卡面，不整墙压暗（P1-1）。
-     末档必须收满 1.0：0.93 会在底边留约 7% 图片透出，亮图是一条浅色细边，
-     hover 的 brightness(1.05) 会更明显；96% 补 0.9 做过渡，避免出现硬边。 */
   background: linear-gradient(
     180deg,
-    rgba(0, 0, 0, 0.05) 34%,
+    transparent 28%,
     rgba(0, 0, 0, 0.31) 56%,
     rgba(0, 0, 0, 0.62) 78%,
-    rgba(0, 0, 0, 0.9) 96%,
+    rgba(0, 0, 0, 0.92) 93%,
     rgba(0, 0, 0, 1) 100%
   );
+}
+
+/* 只在真正可见的状态下才升成 GPU 合成层：保留 hover 无 1px 漏边修复，
+   又不让缩小时 400+ 张空闲卡片各占一张纹理。 */
+.tile:hover .tile__shade,
+.tile--spotlight .tile__shade,
+.tile[data-summary='true'] .tile__shade {
+  backface-visibility: hidden;
+  transform: translateZ(0);
 }
 
 /* 角标：11px / 800 / .12em / 直角 / rgba(0,0,0,.62)，不 blur、不圆角、不渐变（硬规则 5）。 */
@@ -1250,25 +1454,121 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   background: #0f0f11;
 }
 
+/* ===== 低倍鸟瞰模式：zoom < 0.58 时文字已无法辨认，直接不生成渲染成本。 ===== */
+.canvas.is-dense .tile__chip,
+.canvas.is-dense .tile__copy {
+  display: none;
+}
+
+/* 屏幕上可能同时有数百张未加载卡：关掉无限 shimmer，只留静默深灰底。 */
+.canvas.is-dense .tile__media.is-loading::before {
+  opacity: 1;
+  background: #101012;
+  animation: none;
+}
+
+/* 鸟瞰态不做 filter/translate 重绘，只保留干净的 1px 响应。 */
+.canvas.is-dense .tile:hover {
+  filter: none;
+  transform: none;
+}
+
+.canvas.is-dense .tile:hover .tile__img.is-loaded {
+  transform: none;
+}
+
 /* 提示条：首屏短暂出现一次就淡出（硬规则 1：不常显），淡出后 visibility:hidden
-   连命中区一起收掉；≤760 不是不出现，而是换成触屏文案、仍然只短暂出现（见下方窄屏断点）。 */
+   连命中区一起收掉；桌面端单行紧凑排布，不折成两行压住作品。 */
 .canvas__hint {
   position: fixed;
   right: 18px;
-  bottom: 46px;
+  bottom: 18px;
   z-index: 6;
-  max-width: min(58ch, calc(100vw - var(--seam-w) - 36px));
-  padding: 6px 12px;
+  max-width: calc(100vw - var(--seam-w) - 36px);
+  padding: 6px 14px;
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
   border-radius: var(--r-full);
-  color: color-mix(in srgb, var(--ink) 55%, transparent);
-  background: rgba(10, 10, 12, 0.5);
+  color: color-mix(in srgb, var(--ink) 72%, transparent);
+  background: rgba(10, 10, 12, 0.68);
   font-size: var(--fs-micro);
-  letter-spacing: 0.04em;
-  text-align: right;
-  backdrop-filter: blur(10px);
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   /* 纯提示层：不拦指针，否则头几秒会挡住它下面卡片的点击/拖拽。 */
   pointer-events: none;
-  animation: hint-out 700ms var(--ease) 2.6s forwards;
+  animation: hint-out 700ms var(--ease) 2.8s forwards;
+}
+
+/* 缩放倍率瞬态交互胶囊（P2-9）：缩放时浮现，悬停可点选微调或一键复位 100%。 */
+.canvas__zoom {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border-radius: var(--r-full);
+  background: rgba(12, 12, 14, 0.8);
+  color: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(4px) scale(0.96);
+  transition:
+    opacity 260ms var(--ease),
+    transform 260ms var(--ease),
+    visibility 0s linear 260ms;
+}
+
+.canvas__zoom.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transform: translateY(0) scale(1);
+  transition-delay: 0s;
+}
+
+.canvas__zoom-btn,
+.canvas__zoom-val {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-full);
+  color: color-mix(in srgb, var(--ink) 80%, transparent);
+  transition:
+    background-color 140ms var(--ease),
+    color 140ms var(--ease);
+}
+
+.canvas__zoom-btn {
+  width: 26px;
+  font-size: 14px;
+}
+
+.canvas__zoom-val {
+  min-width: 48px;
+  padding: 0 6px;
+  font-size: var(--fs-micro);
+  letter-spacing: 0.04em;
+}
+
+.canvas__zoom-btn:hover,
+.canvas__zoom-val:hover {
+  color: #fff;
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 
 .canvas__hint--mobile {
@@ -1452,6 +1752,7 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
 
 /* 叠层自带文件名与 meta：卡片自己的角标和常驻标题必须让位，
    否则两层文字叠在一起出重影（实测抓到过）。 */
+.tile[data-summary='true'] .tile__shade,
 .tile[data-summary='true'] .tile__chip,
 .tile[data-summary='true'] .tile__copy {
   opacity: 0;
@@ -1546,6 +1847,126 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   transition: color 600ms var(--ease);
 }
 
+.tile__info-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.tile__info-chip {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: color-mix(in srgb, var(--ink) 86%, transparent);
+  font-size: var(--fs-micro);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    color 140ms var(--ease);
+}
+
+button.tile__info-chip:hover {
+  color: #fff;
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* 小卡片外置 Quick-Peek 概要浮卡 */
+.tile-peek {
+  position: fixed;
+  inset: auto;
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: var(--r-12);
+  background: rgba(13, 13, 16, 0.92);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  animation: tile-info-in 160ms var(--ease-out);
+}
+
+.tile-peek__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tile-peek__titles {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tile-peek__name {
+  color: var(--ink);
+  font-size: var(--fs-lead);
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.tile-peek__meta {
+  color: var(--ink-soft);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+
+.tile-peek__actions {
+  display: flex;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
+
+.tile-peek__btn {
+  flex: 1;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  border-radius: var(--r-8);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: color-mix(in srgb, var(--ink) 84%, transparent);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    color 140ms var(--ease);
+}
+
+.tile-peek__btn:hover {
+  color: #fff;
+  border-color: color-mix(in srgb, var(--ink) 26%, transparent);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
+.tile-peek__btn.is-on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.tile-peek__btn--primary {
+  border-color: color-mix(in srgb, var(--ink) 24%, transparent);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+  color: #fff;
+  font-weight: 600;
+}
+
 /* ===== 二级墙标题 ===== */
 
 .wallhead {
@@ -1582,8 +2003,8 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
     color-mix(in srgb, var(--bg) 62%, transparent) 58%,
     transparent 100%
   );
-  -webkit-backdrop-filter: blur(14px) saturate(1.05);
-  backdrop-filter: blur(14px) saturate(1.05);
+  -webkit-backdrop-filter: blur(10px) saturate(1.05);
+  backdrop-filter: blur(10px) saturate(1.05);
   -webkit-mask-image: radial-gradient(165% 170% at 6% 0%, #000 52%, transparent 100%);
   mask-image: radial-gradient(165% 170% at 6% 0%, #000 52%, transparent 100%);
   pointer-events: none;
@@ -1726,7 +2147,7 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
 
 @media (max-width: 900px) {
   :root {
-    --rail-w: 60px;
+    --rail-w: 52px;
   }
 
 }
@@ -1818,7 +2239,22 @@ html.is-rail-focus .app.is-detail:not(.is-immersive) .seam.rail {
   }
 
   .view {
-    bottom: var(--seam-h);
+    bottom: 0;
+  }
+
+  .canvas__zoom {
+    right: 12px;
+    bottom: calc(var(--seam-h) + 12px);
+  }
+
+  .spotlight-dock {
+    max-width: calc(100vw - 20px);
+    gap: 6px;
+    padding: 6px 8px 6px 12px;
+  }
+
+  .spotlight-dock__tag {
+    display: none;
   }
 
   .seam.rail {

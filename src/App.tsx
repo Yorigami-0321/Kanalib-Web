@@ -7,7 +7,7 @@ import { TagGallery, type TagEntry } from './components/TagGallery';
 import { WallView, type WallControls } from './components/Wall';
 import { accentOf, blendAccents } from './lib/accent';
 import { tierUrl } from './lib/assetUrl';
-import { beginExpand, containRect, flyImage, type Rect } from './lib/expand';
+import { beginExpand, cancelExpand, containRect, flyImage, type Rect } from './lib/expand';
 import { categoryLabel, displayGroup, displayTag, formatCount, ratingLabel } from './lib/format';
 import {
   detailHref,
@@ -37,6 +37,7 @@ import {
   filterItems,
   filterSignature,
   foldSearchTerm,
+  hasVisualFilter,
   isFilterActive,
   matchesRecord,
   parseQuery,
@@ -94,6 +95,8 @@ function sortItems(items: readonly WallItem[], mode: SortMode): WallItem[] {
   const copy = [...items];
   if (mode === 'name') copy.sort((left, right) => left.n.localeCompare(right.n, 'zh-Hans-CN'));
   else if (mode === 'stars') copy.sort((left, right) => right.st - left.st || right.mtime - left.mtime);
+  else if (mode === 'resolution') copy.sort((left, right) => right.w * right.h - left.w * left.h || right.mtime - left.mtime);
+  else if (mode === 'aspect') copy.sort((left, right) => right.w / Math.max(1, right.h) - left.w / Math.max(1, left.h));
   else copy.sort((left, right) => right.mtime - left.mtime);
   return copy;
 }
@@ -191,9 +194,12 @@ export function App() {
    * 随机种子绝不写回 —— 否则用户每次刷新都得到同一个顺序。
    */
   const [uiSeed] = useState(() => parseUiParams(window.location.hash).seed);
-  const [orderSeed] = useState(
+  const [orderSeed, setOrderSeed] = useState(
     () => uiSeed ?? Math.floor(Math.random() * 0x7fffffff),
   );
+  const handleReshuffle = useCallback(() => {
+    setOrderSeed(Math.floor(Math.random() * 0x7fffffff));
+  }, []);
   const gestureDebug = useMemo(
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('gestures'),
     [],
@@ -202,14 +208,29 @@ export function App() {
   const [railView, setRailView] = useState<RailView>('home');
 
   const scrollMemo = useRef(0);
+  const stageRef = useRef<HTMLElement | null>(null);
+  const scrollRestoreRaf = useRef(0);
+  const skipScrollRestore = useRef(false);
+  const resetStageScroll = useCallback(() => {
+    const node = stageRef.current;
+    if (node) node.scrollTop = 0;
+    else window.scrollTo(0, 0);
+  }, []);
   const previousRoute = useRef(route);
   const listHref = useRef(wallHref());
   // 焦点要还给谁：记录最近一次从墙上 / 详情里进入详情的条目 id。
   const returnFocusId = useRef<string | null>(null);
+  const returnFocusIndex = useRef<number | null>(null);
+  const detailFromSignature = useRef<string | null>(null);
+  const fetchedDetail = useRef<{ id: string; item: WallItem } | null>(null);
   const routeViewRef = useRef(route.view);
   /** 深链定位：记录「这个 id 探测到第几个分片」，纯 sync 不再触发新一轮 findItem。 */
   const detailProbe = useRef<{ id: string; loaded: number } | null>(null);
-  const orderCache = useRef<{ source: readonly WallItem[]; list: WallItem[] }>({ source: [], list: [] });
+  const orderCache = useRef<{ source: readonly WallItem[]; seed: number; list: WallItem[] }>({
+    source: [],
+    seed: -1,
+    list: [],
+  });
   /** 筛选分片选择的去重键与代号；换筛选时丢弃上一轮结果。 */
   const selectionKeyRef = useRef('');
   const selectionRun = useRef(0);
@@ -240,6 +261,8 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.repeat) return;
+      if (document.querySelector('.cmdk, .panel')) return;
       if (event.key !== 'n' && event.key !== 'N') return;
       const target = event.target as Element | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
@@ -268,6 +291,8 @@ export function App() {
       }
       setSearchRecords(data.records);
       setSearchPhase('ready');
+    }).catch(() => {
+      setSearchPhase('unavailable');
     });
   }, [source]);
 
@@ -331,20 +356,27 @@ export function App() {
 
   const orderedItems = useMemo(() => {
     // API 模式的服务端排序已经生效，只对 random 做一次稳定的视觉洗牌。
-    if (serverMode && sort !== 'random') return wall.items.slice();
+    if (serverMode && sort !== 'random') {
+      if (sort === 'resolution' || sort === 'aspect') return sortItems(wall.items, sort);
+      return wall.items.slice();
+    }
     const cache = orderCache.current;
-    if (cache.source === wall.items) return cache.list;
+    if (cache.source === wall.items && cache.seed === orderSeed) return cache.list;
     const previous = cache.source;
+    const previousSeed = cache.seed;
     const restarted =
-      wall.items.length < previous.length || (previous.length === 0 && cache.list.length > 0);
+      previousSeed !== orderSeed ||
+      wall.items.length < previous.length ||
+      (previous.length === 0 && cache.list.length > 0);
     if (restarted) {
       const fresh = appendShuffled([], wall.items, orderSeed);
-      orderCache.current = { source: wall.items, list: fresh };
+      orderCache.current = { source: wall.items, seed: orderSeed, list: fresh };
       return fresh;
     }
-    const incoming = wall.items.slice(previous.length);
+    const incoming =
+      previousSeed === orderSeed ? wall.items.slice(previous.length) : wall.items.slice();
     const next = appendShuffled(cache.list, incoming, orderSeed);
-    orderCache.current = { source: wall.items, list: next };
+    orderCache.current = { source: wall.items, seed: orderSeed, list: next };
     return next;
   }, [wall.items, orderSeed, serverMode, sort]);
 
@@ -412,8 +444,7 @@ export function App() {
   const total = wall.index?.count ?? wall.items.length;
   const facetTags = wall.index?.facets?.tags ?? EMPTY_TAGS;
 
-  const groups = useMemo(() => {
-    if (route.view !== 'group' && route.view !== 'groups') return [];
+  const allGroups = useMemo(() => {
     const fromIndex = wall.index?.facets?.groups;
     if (fromIndex && fromIndex.length > 0) return fromIndex;
     if (searchRecords) {
@@ -424,7 +455,12 @@ export function App() {
     const seen = new Set<string>();
     for (const item of wall.items) if (item.group) seen.add(item.group);
     return [...seen].sort();
-  }, [route.view, wall.index, wall.items, searchRecords]);
+  }, [wall.index, wall.items, searchRecords]);
+
+  const groups = useMemo(() => {
+    if (route.view !== 'group' && route.view !== 'groups') return [];
+    return allGroups;
+  }, [route.view, allGroups]);
 
   /** 标签封面：确定性 + 段内不相邻重复。规则见 photo-wall-status.md §7。 */
   const tagEntries = useMemo<TagEntry[]>(() => {
@@ -494,13 +530,19 @@ export function App() {
       covers.set(entry.name, pick);
     }
 
-    return ordered.map((entry) => ({
-      name: entry.name,
-      category: entry.category,
-      categoryKey: entry.categoryKey,
-      count: entry.count,
-      coverId: covers.get(entry.name) ?? entry.fallbackCover,
-    }));
+    return ordered.map((entry) => {
+      const primary = covers.get(entry.name) ?? entry.fallbackCover;
+      const extras = entry.candidates.filter((id) => id !== primary).slice(0, 2);
+      const coverIds = primary ? [primary, ...extras] : extras;
+      return {
+        name: entry.name,
+        category: entry.category,
+        categoryKey: entry.categoryKey,
+        count: entry.count,
+        coverId: primary,
+        coverIds,
+      };
+    });
   }, [route.view, wall.items, facetTags, searchRecords]);
 
   /** 收藏/分级/分组的第一层：计数与封面取原始加载顺序（mtime 降序），刷新稳定。 */
@@ -513,6 +555,7 @@ export function App() {
         label: '收藏',
         count: wall.index?.stats?.favorite ?? items.length,
         coverId: items[0]?.id,
+        coverIds: items.slice(0, 3).map((item) => item.id),
         href: favHref(),
       },
     ];
@@ -521,23 +564,28 @@ export function App() {
   const ratingEntries = useMemo<BucketEntry[]>(() => {
     if (route.view !== 'rating' && route.view !== 'ratings') return [];
     const counts = new Map<string, number>();
-    const covers = new Map<string, string>();
+    const covers = new Map<string, string[]>();
     if (searchRecords) {
       for (const record of searchRecords.values()) {
         if (!record.rating) continue;
         counts.set(record.rating, (counts.get(record.rating) ?? 0) + 1);
-        if (!covers.has(record.rating)) covers.set(record.rating, record.id);
+        const list = covers.get(record.rating);
+        if (!list) covers.set(record.rating, [record.id]);
+        else if (list.length < 3) list.push(record.id);
       }
     }
     return RATING_ORDER.map((rating) => {
       const items = wall.items.filter((item) => item.rt === rating);
+      const key = rating.toLowerCase();
+      const coverIds = searchRecords ? covers.get(key) ?? [] : items.slice(0, 3).map((i) => i.id);
       return {
         key: rating,
         label: ratingLabel(rating),
         count: searchRecords
-          ? counts.get(rating.toLowerCase()) ?? 0
+          ? counts.get(key) ?? 0
           : wall.index?.stats?.ratings[rating] ?? items.length,
-        coverId: searchRecords ? covers.get(rating.toLowerCase()) : items[0]?.id,
+        coverId: coverIds[0],
+        coverIds,
         href: ratingHref(rating),
       };
     });
@@ -552,24 +600,29 @@ export function App() {
         label: displayGroup(group.name),
         count: group.count,
         coverId: group.cover,
+        coverIds: group.cover ? [group.cover] : [],
         href: groupHref(group.name),
       }));
     }
     if (searchRecords) {
       const counts = new Map<string, number>();
-      const covers = new Map<string, string>();
+      const covers = new Map<string, string[]>();
       for (const record of searchRecords.values()) {
         if (!record.group) continue;
         counts.set(record.group, (counts.get(record.group) ?? 0) + 1);
-        if (!covers.has(record.group)) covers.set(record.group, record.id);
+        const list = covers.get(record.group);
+        if (!list) covers.set(record.group, [record.id]);
+        else if (list.length < 3) list.push(record.id);
       }
       return groups.map((group) => {
         const key = foldSearchTerm(group);
+        const coverIds = covers.get(key) ?? [];
         return {
           key: group,
           label: displayGroup(group),
           count: counts.get(key) ?? 0,
-          coverId: covers.get(key),
+          coverId: coverIds[0],
+          coverIds,
           href: groupHref(group),
         };
       });
@@ -577,11 +630,13 @@ export function App() {
     return (
       groups.map((group) => {
         const items = wall.items.filter((item) => item.group === group);
+        const coverIds = items.slice(0, 3).map((i) => i.id);
         return {
           key: group,
           label: displayGroup(group),
           count: items.length,
-          coverId: items[0]?.id,
+          coverId: coverIds[0],
+          coverIds,
           href: groupHref(group),
         };
       })
@@ -633,12 +688,14 @@ export function App() {
     return true;
   }, [searchRecords]);
 
+  const visualQueryActive = useMemo(() => hasVisualFilter(filters.query), [filters.query]);
   const selectiveRoute =
     !serverMode &&
     Boolean(source.loadShards) &&
     Boolean(wall.index) &&
     route.view !== 'detail' &&
     route.view !== 'notfound' &&
+    !visualQueryActive &&
     (queryActive
       ? route.view !== 'fav'
       : route.view === 'tag' || route.view === 'group' || route.view === 'rating');
@@ -789,6 +846,7 @@ export function App() {
   useEffect(() => {
     if (!detailId) {
       detailProbe.current = null;
+      fetchedDetail.current = null;
       setDetailItem(null);
       setDetailMissing(false);
       return;
@@ -796,6 +854,12 @@ export function App() {
     const local = wall.items.find((item) => item.id === detailId);
     if (local) {
       setDetailItem(local);
+      setDetailMissing(false);
+      return;
+    }
+    const fetched = fetchedDetail.current;
+    if (fetched?.id === detailId) {
+      setDetailItem(fetched.item);
       setDetailMissing(false);
       return;
     }
@@ -813,11 +877,14 @@ export function App() {
     void wallRef.current.findItem(detailId).then((found) => {
       if (!alive) return;
       if (found) {
+        fetchedDetail.current = { id: detailId, item: found };
         setDetailItem(found);
         setDetailMissing(false);
       } else {
         setDetailMissing(true);
       }
+    }).catch(() => {
+      if (alive) setDetailMissing(true);
     });
     return () => {
       alive = false;
@@ -875,11 +942,13 @@ export function App() {
     let frame = 0;
     let raf = 0;
     const step = () => {
-      const card = Array.from(document.querySelectorAll<HTMLElement>('.tile')).find(
-        (node) => node.dataset.id === id,
-      );
-      if (card) {
-        card.focus({ preventScroll: true });
+      const instance = returnFocusIndex.current;
+      if (
+        wallControls.current?.focusReturnTile(
+          id,
+          instance != null ? String(instance) : undefined,
+        )
+      ) {
         return;
       }
       frame += 1;
@@ -903,15 +972,27 @@ export function App() {
       setImmersive(false);
     }
     if (wasList && !isList) {
-      scrollMemo.current = window.scrollY;
-      window.scrollTo(0, 0);
+      const stage = stageRef.current;
+      scrollMemo.current = stage ? stage.scrollTop : 0;
+      if (stage) stage.scrollTop = 0;
+      else window.scrollTo(0, 0);
     } else if (!wasList && isList) {
-      const top = scrollMemo.current;
-      window.requestAnimationFrame(() => window.scrollTo(0, top));
+      if (!skipScrollRestore.current) {
+        const top = scrollMemo.current;
+        window.cancelAnimationFrame(scrollRestoreRaf.current);
+        scrollRestoreRaf.current = window.requestAnimationFrame(() => {
+          const stage = stageRef.current;
+          if (stage) stage.scrollTop = top;
+          else window.scrollTo(0, top);
+        });
+      }
+      skipScrollRestore.current = false;
     }
     previousRoute.current = route;
     setSummaryId(null);
   }, [route]);
+
+  useEffect(() => () => window.cancelAnimationFrame(scrollRestoreRaf.current), []);
 
   const handleFocusItems = useCallback((items: WallItem[]) => setFocusItems(items), []);
 
@@ -1027,25 +1108,43 @@ export function App() {
 
   // 双击 / Enter / 触屏单击：图片从卡片位置"长"到全屏。
   const handleOpen = useCallback(
-    (item: WallItem, _index: number, origin?: Rect) => {
+    (item: WallItem, index: number, origin?: Rect, src?: string) => {
       setSummaryId(null);
+      cancelExpand();
+      setSpotlightItem(null);
+      setSpotlightIndex(null);
+      setSpotlightAnchor(null);
+      setSpotlightRect(null);
       // 默认沉浸：进详情只出图，信息抽屉按需再拉开。
       setDetailInfoHidden(true);
       setImmersive(false);
       returnFocusId.current = item.id;
+      returnFocusIndex.current = index;
+      detailFromSignature.current = signature;
       // 墙不卸载：相机先推近到这张卡，详情盖在同一空间上（U2）。
-      wallControls.current?.pushIn(item.id);
+      wallControls.current?.pushIn(item.id, index);
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (origin && !reduced) {
         // 图全宽：展开落点就是整屏 contain，不再为检查器让位。
         const target = containRect(item.w, item.h, window.innerWidth, window.innerHeight);
         beginExpand();
-        flyImage(tierUrl(wall.paths, 't512', item.id), origin, target);
+        flyImage(src ?? tierUrl(wall.paths, 't512', item.id), origin, target);
       }
       navigate(detailHref(item.id));
     },
-    [wall.paths],
+    [signature, wall.paths],
   );
+
+  const handleOpenFromPalette = useCallback((id: string) => {
+    returnFocusId.current = id;
+    detailFromSignature.current = signature;
+    cancelExpand();
+    setSpotlightItem(null);
+    setSummaryId(null);
+    setDetailInfoHidden(true);
+    setImmersive(false);
+    navigate(detailHref(id));
+  }, [signature]);
 
   const handleDetail = useCallback((id: string) => {
     returnFocusId.current = id;
@@ -1059,14 +1158,16 @@ export function App() {
     setFilters({ query: id });
     setSpotlightItem(null);
     navigate(wallHref());
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
   }, []);
 
   /** 未知地址缺失页的「去搜索」：回首页并打开侧栏搜索面板（输入框自带 autoFocus）。 */
   const handleGoSearch = useCallback(() => {
     setSpotlightItem(null);
     navigate(wallHref());
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
     // 侧栏常驻；等路由切到首页后再开面板，避免面板开在缺失页上。
     window.requestAnimationFrame(() => {
       document.getElementById('seam-panel-trigger-search')?.click();
@@ -1131,69 +1232,114 @@ export function App() {
     setDetailInfoHidden(true);
   }, []);
 
+  const handleSearchNavigate = useCallback(
+    (query: string) => {
+      if (!query.trim()) return;
+      if (route.view === 'wall' || WALL_VIEWS.has(route.view)) return;
+      skipScrollRestore.current = true;
+      window.requestAnimationFrame(() => {
+        resetStageScroll();
+        navigate(wallHref());
+      });
+    },
+    [resetStageScroll, route.view],
+  );
+
   const handleToggleInfo = useCallback(() => {
     setDetailInfoHidden((value) => !value);
   }, []);
 
   const handleBack = useCallback(() => {
-    navigate(listHref.current);
+    replaceNavigate(listHref.current);
   }, []);
 
   // 离开详情（返回按钮、浏览器后退、点侧栏入口都算）就把相机拉回打开前的位置。
   // 挂在路由上而不是返回按钮上：浏览器后退不会走 handleBack。
   const wasDetail = useRef(false);
   useEffect(() => {
-    if (wasDetail.current && !detailId) wallControls.current?.pullBack();
+    if (wasDetail.current && !detailId) {
+      const onWall = route.view === 'wall' || WALL_VIEWS.has(route.view);
+      if (onWall && detailFromSignature.current === signature) {
+        wallControls.current?.pullBack();
+      } else {
+        wallControls.current?.cancelPush();
+      }
+      detailFromSignature.current = null;
+      cancelExpand();
+    }
     wasDetail.current = Boolean(detailId);
-  }, [detailId]);
+  }, [detailId, route.view, signature]);
 
   const handleHome = useCallback(() => {
     setFilters(EMPTY_FILTERS);
     setSpotlightItem(null);
     navigate(wallHref());
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
   }, []);
 
   const handleTags = useCallback(() => {
     setFilters(EMPTY_FILTERS);
     setSpotlightItem(null);
     navigate(tagsHref());
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
   }, []);
 
   const handleFavs = useCallback(() => {
     setFilters(EMPTY_FILTERS);
     setSpotlightItem(null);
     navigate(favsHref());
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
   }, []);
 
   const handleRatings = useCallback(() => {
     setFilters(EMPTY_FILTERS);
     setSpotlightItem(null);
     navigate(ratingsHref());
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
   }, []);
 
   const handleGroups = useCallback(() => {
     setFilters(EMPTY_FILTERS);
     setSpotlightItem(null);
     navigate(groupsHref());
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
   }, []);
 
   const handleOpenTag = useCallback((tag: string) => {
     setFilters(EMPTY_FILTERS);
     setSpotlightItem(null);
     navigate(tagHref(tag));
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
+  }, []);
+
+  const handleOpenRating = useCallback((rating: string) => {
+    setFilters(EMPTY_FILTERS);
+    setSpotlightItem(null);
+    navigate(ratingHref(rating));
+    skipScrollRestore.current = true;
+    resetStageScroll();
+  }, []);
+
+  const handleOpenGroup = useCallback((group: string) => {
+    setFilters(EMPTY_FILTERS);
+    setSpotlightItem(null);
+    navigate(groupHref(group));
+    skipScrollRestore.current = true;
+    resetStageScroll();
   }, []);
 
   const handleOpenBucket = useCallback((href: string) => {
     setFilters(EMPTY_FILTERS);
     setSpotlightItem(null);
     navigate(href);
-    window.scrollTo(0, 0);
+    skipScrollRestore.current = true;
+    resetStageScroll();
   }, []);
 
   // 依赖只认 loadMore（useWall 里是稳定的 useCallback）。
@@ -1350,6 +1496,8 @@ export function App() {
         onClose: handleCloseInspector,
         onBack: handleBack,
         onTagClick: handleOpenTag,
+        onRatingClick: handleOpenRating,
+        onGroupClick: handleOpenGroup,
         onSimilar: handleDetail,
       }
     : null;
@@ -1391,6 +1539,7 @@ export function App() {
     onSummary: handleSummary,
     summaryId,
     onCloseSummary: handleCloseSummary,
+    onTagClick: handleOpenTag,
     controlsRef: wallControls,
     onFocusItems: handleFocusItems,
     onRetry: wall.retry,
@@ -1424,8 +1573,17 @@ export function App() {
         onFavs={handleFavs}
         onRatings={handleRatings}
         onGroups={handleGroups}
+        onReshuffle={handleReshuffle}
+        paths={wall.paths}
+        previewItems={shown}
+        facetTags={facetTags}
+        facetGroups={allGroups}
+        onOpenTag={handleOpenTag}
+        onOpenGroup={handleOpenGroup}
+        onOpenDetail={handleOpenFromPalette}
         filters={filters}
         onFilters={setFilters}
+        onSearchNavigate={handleSearchNavigate}
         searchPhase={searchPhase}
         onSearchIntent={requestSearchIndex}
         loaded={wall.items.length}
@@ -1485,6 +1643,8 @@ export function App() {
               playing={playing}
               matte={matte}
               immersive={immersive && Boolean(detailId)}
+              mono={mono}
+              onToggleMono={() => setMono((value) => !value)}
               onBack={handleBack}
               onOpenDetail={handleDetail}
               onToggleInfo={handleToggleInfo}

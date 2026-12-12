@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { beginExpand, containRect, expandRevealDelay, expanding } from './expand';
+import {
+  beginExpand,
+  cancelExpand,
+  containRect,
+  expandRevealDelay,
+  expanding,
+} from './expand';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -23,9 +29,19 @@ describe('containRect', () => {
   it('falls back to the viewport for unknown dimensions', () => {
     expect(containRect(0, 100, 300, 200, 5, 6)).toEqual({ x: 5, y: 6, w: 300, h: 200 });
   });
+
 });
 
 describe('expand window', () => {
+  // 中文测试：取消展开
+  it('cancelExpand closes the window and is safe without a live clone', () => {
+    beginExpand();
+    expect(expanding()).toBe(true);
+    cancelExpand();
+    expect(expanding()).toBe(false);
+    expect(expandRevealDelay()).toBe(0);
+  });
+
   it('opens a short reveal window and reports a bounded delay', () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);

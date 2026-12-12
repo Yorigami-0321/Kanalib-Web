@@ -87,4 +87,17 @@ describe('filter state helpers', () => {
     const records = new Map<string, SearchRecord>();
     expect(filterItems(items, { query: 'tag:long_hair' }, records)).toHaveLength(1);
   });
+
+  it('supports visual filters ori:, star:, fav:, and min:', () => {
+    const land = item({ id: 'a'.repeat(40), w: 2400, h: 1200, st: 4, fav: true });
+    const port = item({ id: 'b'.repeat(40), w: 900, h: 1600, st: 2, fav: false });
+    const sq = item({ id: 'c'.repeat(40), w: 1000, h: 1000, st: 5, fav: false });
+    const all = [land, port, sq];
+    expect(filterItems(all, { query: 'ori:land' }).map((x) => x.id)).toEqual([land.id]);
+    expect(filterItems(all, { query: 'ori:port' }).map((x) => x.id)).toEqual([port.id]);
+    expect(filterItems(all, { query: 'ori:sq' }).map((x) => x.id)).toEqual([sq.id]);
+    expect(filterItems(all, { query: 'star:4+' }).map((x) => x.id)).toEqual([land.id, sq.id]);
+    expect(filterItems(all, { query: 'fav:1' }).map((x) => x.id)).toEqual([land.id]);
+    expect(filterItems(all, { query: 'min:2k' }).map((x) => x.id)).toEqual([land.id]);
+  });
 });

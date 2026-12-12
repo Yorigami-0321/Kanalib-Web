@@ -1,6 +1,7 @@
 import { RATING_LABELS } from '../lib/format';
 import { dataUrl, mergePaths } from './config';
 import {
+  type FacetGroup,
   type SearchIndexData,
   type SearchRecord,
   type ShardRef,
@@ -22,9 +23,14 @@ export function isValidItemId(id: string): boolean {
 }
 
 export class DataError extends Error {
-  constructor(message: string, readonly cause_?: unknown) {
+  readonly cause_?: unknown;
+  readonly status?: number;
+
+  constructor(message: string, cause_?: unknown, status?: number) {
     super(message);
     this.name = 'DataError';
+    this.cause_ = cause_;
+    this.status = status;
   }
 }
 
@@ -97,9 +103,8 @@ function fold(value: string): string {
 
 function stringTable(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
-    .map(fold);
+  // 必须保长度：标签/分组条目里的下标直接指向这张表，filter 会让后续下标整体前移。
+  return raw.map((entry) => (typeof entry === 'string' ? fold(entry) : ''));
 }
 
 function tableAt(table: readonly string[], index: unknown): string {
@@ -294,11 +299,13 @@ export class StaticSource implements WallSource {
   }
 
   async init(): Promise<WallIndex> {
+    // 入口就占一代：并发 init 只有最后一次提交，旧响应不能覆盖新集合。
+    const gen = (this.generation += 1);
     this.initPending += 1;
     try {
       const url = dataUrl('index.json');
       const payload = await this.fetchJson(url);
-      if (!isRecord(payload)) throw new DataError(`index.json 不是对象：${url}`);
+      if (!isRecord(payload)) throw new DataError('index.json 不是对象：' + url);
 
       const schema = num(payload.schema, 0);
       const shardsRaw = Array.isArray(payload.shards) ? payload.shards : [];
@@ -311,47 +318,76 @@ export class StaticSource implements WallSource {
       }
       shards.sort((a, b) => a.i - b.i);
 
+      const facetsRaw = isRecord(payload.facets) ? payload.facets : undefined;
+      let facets: WallIndex['facets'];
+      if (facetsRaw) {
+        // 与 ApiSource 对齐：groups 里的字符串/对象都收；有 group_details 时优先用它。
+        const groupSource =
+          Array.isArray(facetsRaw.group_details) && facetsRaw.group_details.length > 0
+            ? facetsRaw.group_details
+            : Array.isArray(facetsRaw.groups)
+              ? facetsRaw.groups
+              : [];
+        const groupDetails: FacetGroup[] = [];
+        for (const entry of groupSource) {
+          if (typeof entry === 'string' && entry.length > 0) {
+            groupDetails.push({ name: entry, count: 0 });
+            continue;
+          }
+          if (!isRecord(entry)) continue;
+          const name = str(entry.name, '');
+          if (name.length === 0) continue;
+          const group: FacetGroup = { name, count: num(entry.count, 0) };
+          if (typeof entry.cover === 'string' && entry.cover.length > 0) group.cover = entry.cover;
+          groupDetails.push(group);
+        }
+        const tags = Array.isArray(facetsRaw.tags)
+          ? (facetsRaw.tags as unknown[])
+              .filter(isRecord)
+              .map((tag) => {
+                const facet = {
+                  name: str(tag.name, ''),
+                  category: str(tag.category, 'general'),
+                  count: num(tag.count, 0),
+                } as { name: string; category: string; count: number; cover?: string };
+                if (typeof tag.cover === 'string' && tag.cover.length > 0) facet.cover = tag.cover;
+                return facet;
+              })
+              .filter((tag) => tag.name.length > 0)
+          : undefined;
+        facets = {
+          tags,
+          groups: groupDetails.map((group) => group.name),
+          group_details: groupDetails,
+        };
+      }
+
       const index: WallIndex = {
         schema,
         count: num(payload.count, 0),
         shard_size: num(payload.shard_size, 0),
         shards,
-        facets: isRecord(payload.facets)
-          ? {
-              tags: Array.isArray(payload.facets.tags)
-                ? (payload.facets.tags as unknown[])
-                    .filter(isRecord)
-                    .map((tag) => ({
-                      name: str(tag.name, ''),
-                      category: str(tag.category, 'general'),
-                      count: num(tag.count, 0),
-                    }))
-                    .filter((tag) => tag.name.length > 0)
-                : undefined,
-              groups: Array.isArray(payload.facets.groups)
-                ? (payload.facets.groups as unknown[]).filter(
-                    (group): group is string => typeof group === 'string' && group.length > 0,
-                  )
-                : undefined,
-            }
-          : undefined,
+        facets,
         paths: isRecord(payload.paths) ? (payload.paths as Partial<TierPaths>) : undefined,
       };
       if (typeof payload.generated_at === 'string') index.generated_at = payload.generated_at;
 
-      // index.json 可以声明搜索索引路径（字符串或 `{path}`）；缺省时前端按约定探测。
+      // index.json 可以声明搜索索引路径（字符串或 {path}）；缺省时前端按约定探测。
+      let searchPath: string | null = null;
       const searchRef = payload.search ?? payload.search_index ?? payload.searchIndex;
-      if (typeof searchRef === 'string' && searchRef.length > 0) this.searchPath = searchRef;
+      if (typeof searchRef === 'string' && searchRef.length > 0) searchPath = searchRef;
       else if (
         isRecord(searchRef) &&
         typeof searchRef.path === 'string' &&
         searchRef.path.length > 0
       ) {
-        this.searchPath = searchRef.path;
-      } else {
-        this.searchPath = null;
+        searchPath = searchRef.path;
       }
 
+      // 解析期间又发生了一次 init：这份结果属于旧代，不提交。
+      if (gen !== this.generation) return index;
+
+      this.searchPath = searchPath;
       this._search = null;
       this._index = index;
       this._paths = mergePaths(index.paths);
@@ -360,7 +396,6 @@ export class StaticSource implements WallSource {
       this.loadedShardSet = new Set();
       this.inflightShards = new Map();
       this.cursor = 0;
-      this.generation += 1;
       this.inflight = null;
       this._items = [];
       this.byId = new Map();
@@ -369,7 +404,7 @@ export class StaticSource implements WallSource {
       return index;
     } finally {
       this.initPending -= 1;
-      // 成功/失败都放行等待者：搜索索引请求不能因为 init 失败而永久挂起。
+      // 成功/失败都放行等待者：搜索索引/分片请求不能因为 init 失败而永久挂起。
       if (this.initPending === 0) {
         const waiters = this.initWaiters;
         this.initWaiters = [];
@@ -379,6 +414,9 @@ export class StaticSource implements WallSource {
   }
 
   loadMore(): Promise<WallItem[]> {
+    if (this.initPending > 0) {
+      return this.waitForInit().then(() => this.loadMore());
+    }
     if (!this._index) {
       return Promise.reject(new DataError('StaticSource: 还没有 init()，无法加载分片'));
     }
@@ -410,6 +448,7 @@ export class StaticSource implements WallSource {
    * 最多 4 路并发；已加载的分片直接跳过。失败时保留已成功的分片并抛出首个错误。
    */
   async loadShards(indices: readonly number[]): Promise<WallItem[]> {
+    if (this.initPending > 0) await this.waitForInit();
     if (!this._index) throw new DataError('StaticSource: 还没有 init()，无法加载分片');
     const wanted = [...new Set(indices)]
       .filter((index) => Number.isInteger(index) && index >= 0 && index < this.shards.length)
@@ -566,7 +605,7 @@ export class StaticSource implements WallSource {
       throw new DataError(`无法访问 ${url}`, error);
     }
     if (!response.ok) {
-      throw new DataError(`${url} 返回 HTTP ${response.status}`);
+      throw new DataError(url + ' 返回 HTTP ' + response.status, undefined, response.status);
     }
     try {
       return await response.json();

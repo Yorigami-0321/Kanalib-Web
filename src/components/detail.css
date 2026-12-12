@@ -31,6 +31,39 @@
   inset: 0;
   z-index: 1;
   overflow: hidden;
+  transition: right 260ms var(--ease-out);
+}
+
+/* 桌面端展开右侧抽屉时，舞台平滑让出 360px，留白画框与大图不再撞上抽屉边缘。 */
+@media (min-width: 901px) {
+  .view--detail.view--detail-info .view__stage {
+    right: min(360px, 92vw);
+  }
+}
+
+.view__zoom-pill {
+  position: absolute;
+  top: clamp(16px, 2.4vh, 28px);
+  left: 50%;
+  z-index: 8;
+  padding: 6px 14px;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  border-radius: var(--r-full);
+  background: rgba(12, 12, 16, 0.78);
+  color: var(--ink);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transform: translateX(-50%);
+  animation: fade-only-180 160ms var(--ease);
+}
+
+.view__zoom-pill:hover {
+  color: #fff;
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
 }
 
 /* 轨道常驻在 -100%：三格里永远显示中间那格。滑动的起止都从这格出发，
@@ -197,15 +230,14 @@
   filter: blur(64px) grayscale(0.35) brightness(0.26);
 }
 
-/* Hero 图注：左下角，主标题大字 + 一行元信息。常驻而非只在留白视图出现。
-   left 避开半透明侧栏：图从视口 0 铺起，但可视区从侧栏右侧开始。 */
+/* Hero 图注：左下角，主标题允许 2 行从容展开不轻易腰斩；抽屉打开时自然让位。 */
 .view__caption {
   position: absolute;
-  bottom: clamp(96px, 13vh, 150px);
-  left: calc(var(--seam-w) + clamp(20px, 3vw, 48px));
+  bottom: clamp(92px, 12.5vh, 140px);
+  left: clamp(24px, 3.6vw, 52px);
   z-index: 5;
   display: flex;
-  max-width: min(52vw, 720px);
+  max-width: min(56vw, 760px);
   flex-direction: column;
   gap: 8px;
   animation: caption-in 380ms var(--ease-out);
@@ -213,16 +245,20 @@
 }
 
 .view__caption-name {
+  display: -webkit-box;
   min-width: 0;
   overflow: hidden;
+  padding-bottom: 0.06em;
   color: #f7f4ee;
   font-size: var(--fs-display-lg);
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.15;
-  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.72);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.18;
+  text-shadow:
+    0 2px 24px rgba(0, 0, 0, 0.8),
+    0 1px 4px rgba(0, 0, 0, 0.9);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .view__caption-meta {
@@ -357,49 +393,61 @@ html.is-chrome-idle .view--detail .view__chrome,
     visibility 0s linear 420ms;
 }
 
-/* 抽屉打开时：图上工具 / 翻页热区 / 胶卷让位，避免和右侧抽屉打架；
-   左下 Hero 图注不冲突，保留。 */
+/* 抽屉打开时：图上工具 / 翻页热区 / 胶卷 / 图注一起让位，避免与抽屉重影或打架。 */
 .view--detail.view--detail-info .view__topbar,
 .view--detail.view--detail-info .view__edge,
-.view--detail.view--detail-info .view__filmstrip {
+.view--detail.view--detail-info .view__filmstrip,
+.view--detail.view--detail-info .view__caption {
   opacity: 0;
   pointer-events: none;
 }
 
-/* 右上浮动工具 pill */
+/* 右上统一浮动玻璃工具舱 */
 .view--detail .view__topbar {
   position: absolute;
   top: clamp(16px, 2.4vh, 28px);
   right: clamp(16px, 2vw, 32px);
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 5px;
-  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  gap: 3px;
+  padding: 5px 6px;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
   border-radius: var(--r-full);
-  background: rgba(12, 12, 14, 0.55);
-  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(12px);
+  background: rgba(12, 12, 15, 0.68);
+  box-shadow: 0 12px 38px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(16px) saturate(1.15);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+}
+
+.view--detail .view__topbar-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 
 .view--detail .view__tool {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   place-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--r-full);
-  color: color-mix(in srgb, var(--ink) 78%, transparent);
+  color: color-mix(in srgb, var(--ink) 80%, transparent);
   background: none;
   cursor: pointer;
   transition: color 160ms var(--ease), background-color 160ms var(--ease);
 }
 
-.view--detail .view__tool:hover,
-.view--detail .view__tool.is-on {
+.view--detail .view__tool:hover {
   color: #fff;
   background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
+.view--detail .view__tool.is-on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .view--detail .view__tool:focus-visible {
@@ -409,41 +457,48 @@ html.is-chrome-idle .view--detail .view__chrome,
 
 .view--detail .view__tool--close:hover {
   color: #fff;
-  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
-/* 左右边缘翻页热区：半透明箭头，鼠标靠近才显形。 */
+/* 左右边缘翻页热区：高对比毛玻璃圆钮，亮暗背景均清晰可读，贴靠视口安全外缘。 */
 .view--detail .view__edge {
   position: absolute;
   top: 50%;
   display: grid;
-  width: clamp(52px, 6vw, 84px);
-  height: clamp(120px, 26vh, 240px);
+  width: 46px;
+  height: 46px;
   place-items: center;
   padding: 0;
-  border: 0;
-  color: color-mix(in srgb, var(--ink) 50%, transparent);
-  background: linear-gradient(90deg, rgba(0, 0, 0, 0.28), transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: var(--r-full);
+  color: color-mix(in srgb, var(--ink) 88%, transparent);
+  background: rgba(12, 12, 16, 0.56);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   cursor: pointer;
   transform: translateY(-50%);
-  transition: color 220ms var(--ease), background 220ms var(--ease);
+  transition:
+    color 180ms var(--ease),
+    background-color 180ms var(--ease),
+    border-color 180ms var(--ease),
+    transform 180ms var(--ease);
   -webkit-tap-highlight-color: transparent;
 }
 
 .view--detail .view__edge--prev {
-  left: var(--seam-w);
-  border-radius: 0 var(--r-full) var(--r-full) 0;
+  left: clamp(16px, 2vw, 28px);
 }
 
 .view--detail .view__edge--next {
-  right: 0;
-  border-radius: var(--r-full) 0 0 var(--r-full);
-  background: linear-gradient(270deg, rgba(0, 0, 0, 0.28), transparent);
+  right: clamp(16px, 2vw, 28px);
 }
 
 .view--detail .view__edge:hover:not(:disabled) {
   color: #fff;
-  background: rgba(0, 0, 0, 0.42);
+  border-color: color-mix(in srgb, var(--ink) 32%, transparent);
+  background: rgba(16, 16, 20, 0.84);
+  transform: translateY(-50%) scale(1.06);
 }
 
 .view--detail .view__edge:disabled {
@@ -559,15 +614,15 @@ html.is-chrome-idle .view--detail .view__chrome,
     --matte-b: 18px;
   }
 
-  /* 窄屏侧栏是底部条，左侧无遮挡：图注与左箭头贴回边缘。 */
+  /* 窄屏图注与底栏安全区留足呼吸。 */
   .view__caption {
-    bottom: 104px;
-    left: 20px;
-    max-width: calc(100vw - 40px);
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    left: 16px;
+    max-width: calc(100vw - 32px);
   }
 
   .view__caption-name {
-    font-size: var(--fs-display-lg);
+    font-size: clamp(22px, 6vw, 30px);
   }
 
   .view__caption-meta {
@@ -579,13 +634,49 @@ html.is-chrome-idle .view--detail .view__chrome,
     right: 12px;
   }
 
+  .view--detail .view__tool--aux {
+    display: none;
+  }
+
+  .view--detail .view__topbar-sep {
+    display: none;
+  }
+
   .view--detail .view__edge {
-    width: 44px;
-    height: 100px;
+    width: 38px;
+    height: 38px;
   }
 
   .view--detail .view__edge--prev {
-    left: 0;
+    left: 10px;
+  }
+
+  .view--detail .view__edge--next {
+    right: 10px;
+  }
+
+  .view--detail .view__filmstrip {
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    transition:
+      opacity 420ms var(--ease),
+      bottom 220ms var(--ease-out);
+  }
+
+  /* 移动端底栏贴边浮出时，胶卷与图注同步上移让位，绝不被底栏遮住。 */
+  html.is-rail-peek .view--detail .view__filmstrip,
+  html.is-rail-focus .view--detail .view__filmstrip {
+    bottom: calc(var(--seam-h) + 12px);
+  }
+
+  html.is-rail-peek .view--detail .view__caption,
+  html.is-rail-focus .view--detail .view__caption {
+    bottom: calc(var(--seam-h) + 74px);
+  }
+
+  .view--detail .view__caption {
+    transition:
+      opacity 420ms var(--ease),
+      bottom 220ms var(--ease-out);
   }
 
   .view--detail .view__filmstrip-item {

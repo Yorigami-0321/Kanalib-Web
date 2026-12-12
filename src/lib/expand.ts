@@ -16,6 +16,24 @@ export interface Rect {
 
 const SLIDE_MS = 420;
 let windowUntil = 0;
+let activeClone: HTMLImageElement | null = null;
+let activeAnimation: Animation | null = null;
+let activeTimer = 0;
+
+function removeActiveClone(): void {
+  if (activeTimer) window.clearTimeout(activeTimer);
+  activeTimer = 0;
+  if (activeAnimation) {
+    activeAnimation.onfinish = null;
+    activeAnimation.oncancel = null;
+    activeAnimation.cancel();
+    activeAnimation = null;
+  }
+  if (activeClone) {
+    activeClone.remove();
+    activeClone = null;
+  }
+}
 
 export function beginExpand(): void {
   windowUntil = performance.now() + SLIDE_MS + 80;
@@ -32,6 +50,12 @@ export function expanding(): boolean {
  */
 export function expandRevealDelay(): number {
   return Math.max(0, windowUntil - 120 - performance.now());
+}
+
+/** 路由离开详情或下一次展开开始：立即移除飞行中的克隆图，并关闭展开窗口。 */
+export function cancelExpand(): void {
+  removeActiveClone();
+  windowUntil = 0;
 }
 
 /** contain 模式下图片实际占用的矩形；(offsetX, offsetY) 用于详情让开侧栏检查器后的内容区。 */
@@ -57,41 +81,61 @@ export function containRect(
  */
 export function flyImage(src: string, from: Rect, to: Rect): void {
   if (typeof document === 'undefined') return;
+  // 连续打开/返回时上一张克隆图不能留在页面上变成幽灵。
+  removeActiveClone();
   const clone = document.createElement('img');
   clone.src = src;
   clone.alt = '';
   clone.setAttribute('aria-hidden', 'true');
+  // 仅走合成层（等比 transform + clip-path）：不逐帧改 left/top/width/height，
+  // 也不做非等比 scale(sx, sy) 拉伸画面；0px 直角与卡片、详情页完全一致。
+  const safeToW = Math.max(1, to.w);
+  const safeToH = Math.max(1, to.h);
+  const startScale = Math.max(from.w / safeToW, from.h / safeToH, 0.01);
+  const scaledW = safeToW * startScale;
+  const scaledH = safeToH * startScale;
+  const startX = from.x + (from.w - scaledW) / 2;
+  const startY = from.y + (from.h - scaledH) / 2;
+  const insetX = Math.max(0, (scaledW - from.w) / 2 / startScale);
+  const insetY = Math.max(0, (scaledH - from.h) / 2 / startScale);
+  const startClip = `inset(${insetY}px ${insetX}px ${insetY}px ${insetX}px)`;
+  const endClip = 'inset(0px 0px 0px 0px)';
   clone.style.cssText =
-    'position:fixed;margin:0;z-index:200;object-fit:cover;pointer-events:none;' +
-    `left:${from.x}px;top:${from.y}px;width:${from.w}px;height:${from.h}px;border-radius:12px;`;
+    'position:fixed;left:0;top:0;margin:0;z-index:200;object-fit:cover;pointer-events:none;' +
+    'border-radius:0;transform-origin:0 0;will-change:transform,clip-path;backface-visibility:hidden;' +
+    `width:${safeToW}px;height:${safeToH}px;` +
+    `transform:translate3d(${startX}px,${startY}px,0) scale(${startScale});` +
+    `clip-path:${startClip};`;
   document.body.appendChild(clone);
+  activeClone = clone;
   const animation = clone.animate(
     [
       {
-        left: `${from.x}px`,
-        top: `${from.y}px`,
-        width: `${from.w}px`,
-        height: `${from.h}px`,
-        borderRadius: '12px',
+        transform: `translate3d(${startX}px,${startY}px,0) scale(${startScale})`,
+        clipPath: startClip,
+        borderRadius: '0px',
       },
       {
-        left: `${to.x}px`,
-        top: `${to.y}px`,
-        width: `${to.w}px`,
-        height: `${to.h}px`,
+        transform: `translate3d(${to.x}px,${to.y}px,0) scale(1)`,
+        clipPath: endClip,
         borderRadius: '0px',
       },
     ],
     { duration: SLIDE_MS, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' },
   );
+  activeAnimation = animation;
   let done = false;
   const finish = () => {
     if (done) return;
     done = true;
+    if (activeAnimation === animation) activeAnimation = null;
+    if (activeClone === clone) activeClone = null;
+    if (activeTimer) window.clearTimeout(activeTimer);
+    activeTimer = 0;
     clone.remove();
   };
   animation.onfinish = finish;
   animation.oncancel = finish;
   // 兜底：headless 下 rAF 被节流时 onfinish 可能迟迟不来。
-  window.setTimeout(finish, SLIDE_MS + 300);
+  activeTimer = window.setTimeout(finish, SLIDE_MS + 300);
 }

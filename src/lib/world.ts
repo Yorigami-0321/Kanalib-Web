@@ -59,7 +59,14 @@ function ratioOf(item: WallItem): number {
   return item.w > 0 && item.h > 0 ? item.w / item.h : 1;
 }
 
-/** 满行高度：夹在 target×0.72–1.6 之后再看能不能拉满。 */
+/**
+ * 满行高度：先按"宽度刚好填满"求原始高度，再只夹上限。
+ *
+ * 旧实现先 min(target×1.6, raw) 再和 max(target×0.72, …) 取小，下限实际上
+ * 永远轮不到生效（结果恒等于 raw 或上限）；gap 大于等于 width 时 available
+ * 还会变成负数，算出负行高。这里统一做正数兜底：行高最多是 raw（否则整行
+ * 比世界宽、最右一张被裁），下限只保证 > 0。
+ */
 function justifiedHeight(
   ratioSum: number,
   count: number,
@@ -67,12 +74,13 @@ function justifiedHeight(
   gap: number,
   targetHeight: number,
 ): number {
-  const available = width - gap * (count - 1);
-  const raw = available / ratioSum;
-  // 上限必须先和 raw 取小。窄屏上 target×0.72 可能比"刚好填满"还大
-  // （390 宽、三张不齐比例的卡），硬夹上去会让整行比世界宽，最右一张被裁掉。
-  const upper = Math.min(targetHeight * 1.6, raw);
-  return Math.min(raw, Math.max(targetHeight * 0.72, upper));
+  const safeCount = Math.max(1, count);
+  const safeGap = Number.isFinite(gap) && gap > 0 ? gap : 0;
+  const available = Math.max(1, width - safeGap * (safeCount - 1));
+  const ratio = Number.isFinite(ratioSum) && ratioSum > 0 ? ratioSum : safeCount;
+  const raw = available / ratio;
+  if (!Number.isFinite(raw) || raw <= 0) return 1;
+  return Math.max(1, Math.min(raw, Math.max(1, targetHeight * 1.6)));
 }
 
 /**
@@ -83,7 +91,16 @@ export function measureWorld(
   items: readonly WallItem[],
   options: WorldOptions,
 ): WorldGeometry {
-  const { width, gap, targetHeight, includePartialRow = true, stretchPartialRow = false } = options;
+  const { width, targetHeight, includePartialRow = true, stretchPartialRow = false } = options;
+  if (
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(targetHeight) ||
+    targetHeight <= 0
+  ) {
+    return { rows: [], height: 0 };
+  }
+  const gap = Number.isFinite(options.gap) && options.gap > 0 ? options.gap : 0;
   const rows: WorldRow[] = [];
   let start = 0;
   let ratioSum = 0;
@@ -107,8 +124,14 @@ export function measureWorld(
     const stretch = stretchPartialRow;
     const height = stretch
       ? justifiedHeight(ratioSum, count, width, gap, targetHeight)
-      : targetHeight;
+      : Math.max(1, targetHeight);
     rows.push({ start, end: items.length, y, height, ratioSum, stretch });
+    y += height + gap;
+  } else if (count > 0 && rows.length === 0) {
+    // includePartialRow=false 且首批条目很少（宽屏可能一批都排不满一行）：
+    // 整墙高度会是 0，底部预取条件永远不触发。保留这条未满行（不拉伸）。
+    const height = Math.max(1, targetHeight);
+    rows.push({ start, end: items.length, y, height, ratioSum, stretch: false });
     y += height + gap;
   }
 
@@ -123,7 +146,8 @@ export function layoutWorldRange(
   from: number,
   to: number,
 ): LaidTile[] {
-  const { width, gap } = options;
+  const { width } = options;
+  const gap = Number.isFinite(options.gap) && options.gap > 0 ? options.gap : 0;
   const tiles: LaidTile[] = [];
   const first = Math.max(0, from);
   const last = Math.min(geometry.rows.length, to);
@@ -349,12 +373,25 @@ function pickStrip(
       }
     }
   }
+  if (picked.length === 0 && total > 0) {
+    // 兜底：池子小且全被 used 占满时直接取起始图，保证永不留黑洞。
+    const fallbackIndex = start % total;
+    const entry = items[fallbackIndex];
+    const ratio = entry.w > 0 && entry.h > 0 ? entry.w / entry.h : 1;
+    picked.push({ index: fallbackIndex, ratio });
+    ratioSum = ratio;
+  }
   if (picked.length === 0) return;
   const gaps = gap * (picked.length - 1);
   const scale = (box.w - gaps) / Math.max(1, ratioSum * box.h);
   let x = box.x;
-  for (const entry of picked) {
-    const width = entry.ratio * box.h * scale;
+  const rightEdge = box.x + box.w;
+  for (let i = 0; i < picked.length; i += 1) {
+    const entry = picked[i];
+    const width =
+      i === picked.length - 1
+        ? Math.max(1, rightEdge - x)
+        : entry.ratio * box.h * scale;
     used.add(entry.index);
     out.push({
       item: items[entry.index],
@@ -387,12 +424,35 @@ function pickColumn(
   const usable = box.h - gap * (wanted - 1);
   const slotRatio = (box.w * wanted) / Math.max(1, usable);
   const candidates: { index: number; ratio: number; delta: number }[] = [];
-  for (let step = 0; step < total && step < 64; step += 1) {
+  const scanLimit = Math.min(total, 64);
+  for (let step = 0; step < scanLimit; step += 1) {
     const index = (start + step) % total;
     if (used.has(index)) continue;
     const entry = items[index];
     const ratio = entry.w > 0 && entry.h > 0 ? entry.w / entry.h : 1;
     candidates.push({ index, ratio, delta: Math.abs(Math.log(ratio / slotRatio)) });
+  }
+  // 候选不足时扩扫全池：仍然跳过本格已经用过的图，避免同一格出现重复
+  // index 的卡片（key 冲突、点击灯箱定位错位）。只有全池真的都被用过、
+  // 再也找不到新图时才放开 used，保证列不留空。
+  if (candidates.length < wanted) {
+    for (let step = 0; step < total && candidates.length < wanted; step += 1) {
+      const index = (start + step) % total;
+      if (used.has(index)) continue;
+      if (candidates.some((entry) => entry.index === index)) continue;
+      const entry = items[index];
+      const ratio = entry.w > 0 && entry.h > 0 ? entry.w / entry.h : 1;
+      candidates.push({ index, ratio, delta: Math.abs(Math.log(ratio / slotRatio)) });
+    }
+  }
+  if (candidates.length < wanted && used.size >= total) {
+    for (let step = 0; step < total && candidates.length < wanted; step += 1) {
+      const index = (start + step) % total;
+      if (candidates.some((entry) => entry.index === index)) continue;
+      const entry = items[index];
+      const ratio = entry.w > 0 && entry.h > 0 ? entry.w / entry.h : 1;
+      candidates.push({ index, ratio, delta: Math.abs(Math.log(ratio / slotRatio)) });
+    }
   }
   if (candidates.length === 0) return;
   candidates.sort((left, right) => left.delta - right.delta);
@@ -400,8 +460,13 @@ function pickColumn(
   const natural = picked.reduce((sum, entry) => sum + box.w / entry.ratio, 0);
   const scale = usable / Math.max(1, natural);
   let y = box.y;
-  for (const entry of picked) {
-    const height = (box.w / entry.ratio) * scale;
+  const bottomEdge = box.y + box.h;
+  for (let i = 0; i < picked.length; i += 1) {
+    const entry = picked[i];
+    const height =
+      i === picked.length - 1
+        ? Math.max(1, bottomEdge - y)
+        : (box.w / entry.ratio) * scale;
     used.add(entry.index);
     out.push({
       item: items[entry.index],
@@ -527,6 +592,8 @@ export function layoutCell(spec: CellSpec, b: number, c: number): PlacedTile[] {
   return tiles;
 }
 
+const MAX_CELLS_PER_AXIS = 64;
+
 /** 视野 + 缓冲里所有格子的卡（按世界坐标过滤），格子本身在 DOM 里不落地。
  *  传入 cache（同一 spec 生命周期内复用）可让平移时卡片对象保持引用稳定，
  *  只重算当前视野覆盖的格子，避免每帧重新随机排布。 */
@@ -536,27 +603,63 @@ export function cellTilesInView(
   padding = 420,
   cache?: Map<string, PlacedTile[]>,
 ): PlacedTile[] {
-  const left = view.x - padding;
-  const right = view.x + view.w + padding;
-  const top = view.y - padding;
-  const bottom = view.y + view.h + padding;
+  if (
+    !(spec.cellWidth > 0) ||
+    !(spec.cellHeight > 0) ||
+    !Number.isFinite(spec.cellWidth) ||
+    !Number.isFinite(spec.cellHeight) ||
+    !Number.isFinite(view.x) ||
+    !Number.isFinite(view.y) ||
+    !Number.isFinite(view.w) ||
+    !Number.isFinite(view.h)
+  ) {
+    return [];
+  }
+  const pad = Number.isFinite(padding) ? padding : 0;
+  const left = view.x - pad;
+  const right = view.x + view.w + pad;
+  const top = view.y - pad;
+  const bottom = view.y + view.h + pad;
   const c0 = Math.floor(left / spec.cellWidth);
-  const c1 = Math.floor(right / spec.cellWidth);
+  let c1 = Math.floor(right / spec.cellWidth);
   const b0 = Math.floor(top / spec.cellHeight);
-  const b1 = Math.floor(bottom / spec.cellHeight);
+  let b1 = Math.floor(bottom / spec.cellHeight);
+  // 有限但极大的 view 也可能把跨度撑到天文数字；每轴最多 64 格，
+  // 保证任何输入下循环都是有界的（不会有 ±Infinity 死循环）。
+  c1 = Math.min(c1, c0 + MAX_CELLS_PER_AXIS - 1);
+  b1 = Math.min(b1, b0 + MAX_CELLS_PER_AXIS - 1);
+  if (!Number.isSafeInteger(c0) || !Number.isSafeInteger(c1) || !Number.isSafeInteger(b0) || !Number.isSafeInteger(b1)) return [];
+  if (c1 < c0 || b1 < b0) return [];
+
+  // 缓存键带上关键 spec 参数：换 seed/尺寸/条目数时旧格不会被误命中。
+  const specKey = [spec.seed, '|', spec.cellWidth, '|', spec.cellHeight, '|', spec.items.length, '|'].join('');
   const tiles: PlacedTile[] = [];
   if (cache) {
     for (const key of cache.keys()) {
-      const [keyB, keyC] = key.split(',').map(Number);
-      if (keyB < b0 || keyB > b1 || keyC < c0 || keyC > c1) cache.delete(key);
+      if (!key.startsWith(specKey)) {
+        cache.delete(key);
+        continue;
+      }
+      const [keyB, keyC] = key.slice(specKey.length).split(',').map(Number);
+      if (
+        !Number.isFinite(keyB) ||
+        !Number.isFinite(keyC) ||
+        keyB < b0 ||
+        keyB > b1 ||
+        keyC < c0 ||
+        keyC > c1
+      ) {
+        cache.delete(key);
+      }
     }
   }
   for (let b = b0; b <= b1; b += 1) {
     for (let c = c0; c <= c1; c += 1) {
-      let cell = cache?.get(b + ',' + c);
+      const cellKey = specKey + b + ',' + c;
+      let cell = cache?.get(cellKey);
       if (!cell) {
         cell = layoutCell(spec, b, c);
-        cache?.set(b + ',' + c, cell);
+        cache?.set(cellKey, cell);
       }
       for (const tile of cell) {
         if (tile.rect.x + tile.rect.w < left || tile.rect.x > right) continue;
@@ -587,6 +690,11 @@ export function rebaseCamera(
   zoom: number,
   limit: number,
 ): { camera: { x: number; y: number }; origin: { x: number; y: number } } | null {
+  if (!(zoom > 0) || !Number.isFinite(zoom)) return null;
+  if (!(cellWidth > 0) || !Number.isFinite(cellWidth)) return null;
+  if (!(cellHeight > 0) || !Number.isFinite(cellHeight)) return null;
+  if (!Number.isFinite(camera.x) || !Number.isFinite(camera.y)) return null;
+  if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y)) return null;
   if (Math.abs(camera.x) < limit && Math.abs(camera.y) < limit) return null;
   const kx = Math.round(camera.x / (cellWidth * zoom));
   const ky = Math.round(camera.y / (cellHeight * zoom));
@@ -985,7 +1093,11 @@ export function layoutFeaturedWorld(
   const rest: GridEntry[] = items
     .map((item, index) => ({ item, index }))
     .filter((entry) => entry.index !== resolvedHeroIndex);
-  const { width, gap, targetHeight } = options;
+  const { width, targetHeight } = options;
+  const gap = Number.isFinite(options.gap) && options.gap > 0 ? options.gap : 0;
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(targetHeight) || targetHeight <= 0) {
+    return layoutWorld(items, options);
+  }
   const ratio = hero.w > 0 && hero.h > 0 ? hero.w / hero.h : 1;
 
   // 英雄尺寸：优先按原图比例，夹到世界宽 58% / 2.3 行高；至少给右侧列留 180px。
@@ -1016,12 +1128,20 @@ export function layoutFeaturedWorld(
     heroX = Math.max(0, Math.min(width - heroW, Math.round(centerX - heroW / 2)));
     heroY = Math.max(0, Math.round(centerY - heroH / 2));
   } else {
-    heroX = Math.max(0, Math.round(focus.centerX - heroW / 2));
-    const visibleHeight = Math.max(200, focus.viewHeight - focus.bottomInset);
+    const centerX = Number.isFinite(focus.centerX) ? focus.centerX : width / 2;
+    heroX = Math.max(
+      0,
+      Math.min(Math.max(0, width - heroW), Math.round(centerX - heroW / 2)),
+    );
+    const visibleHeight =
+      Number.isFinite(focus.viewHeight) && Number.isFinite(focus.bottomInset)
+        ? Math.max(200, focus.viewHeight - focus.bottomInset)
+        : Math.max(200, targetHeight * 2.3);
     heroY = Math.max(0, Math.round(visibleHeight / 2 - heroH / 2));
   }
-  heroW = Math.min(heroW, width - heroX);
-  const rightW = width - heroX - heroW - gap;
+  // 夹到世界内时不裁切英雄宽度：裁宽度会破坏原图比例并算出负的 rightW。
+  heroW = Math.max(1, Math.min(heroW, width - heroX));
+  const rightW = Math.max(0, width - heroX - heroW - gap);
   const minShort = spotlightMinShort(width, targetHeight * 2.3);
 
   const tiles: LaidTile[] = [

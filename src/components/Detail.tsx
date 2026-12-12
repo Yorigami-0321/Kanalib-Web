@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { detailSharpSources, originalUrl, tierUrl } from '../lib/assetUrl';
 import { expanding, expandRevealDelay } from '../lib/expand';
 import { formatDateTime, ratingLabel } from '../lib/format';
@@ -18,8 +18,8 @@ const WHEEL_NAV_THRESHOLD = 80;
 const WHEEL_NAV_COOLDOWN = 450;
 /** 静止多久后把图上 chrome 与侧栏一起隐没（ms）；任意输入立即唤回。 */
 const CHROME_IDLE_MS = 3000;
-/** 底部胶卷：以当前图为中心，左右各取几张相邻图，暗示「一条无限胶卷」。 */
-const FILMSTRIP_RADIUS = 3;
+/** 底部胶卷：以当前图为中心，左右各取 8 张相邻图，可横向流畅滚动。 */
+const FILMSTRIP_RADIUS = 8;
 
 /** 详情预加载窗口：正中那张前后各预取几张 t512 占位。 */
 const PRELOAD_RADIUS = 3;
@@ -53,11 +53,30 @@ function prefetchPreviewWindow(items: readonly WallItem[], index: number, paths:
   }
 }
 
-function clampZoom(scale: number, x: number, y: number): ZoomState {
+function clampZoom(
+  scale: number,
+  x: number,
+  y: number,
+  pane?: HTMLElement | null,
+  item?: Pick<WallItem, 'w' | 'h'> | null,
+): ZoomState {
   const nextScale = Math.min(MAX_ZOOM, Math.max(1, scale));
   if (nextScale <= 1.001) return NO_ZOOM;
-  const maxX = (window.innerWidth * (nextScale - 1)) / 2;
-  const maxY = (window.innerHeight * (nextScale - 1)) / 2;
+  // 按 pane 的 contain 实际显示尺寸算平移边界：竖图/小图放大后不会被拖出视野，
+  // 桌面打开 Inspector 时 pane 变窄，边界也随之自然收紧。
+  let maxX = 0;
+  let maxY = 0;
+  if (pane && item && item.w > 0 && item.h > 0) {
+    const paneW = pane.clientWidth;
+    const paneH = pane.clientHeight;
+    if (paneW > 0 && paneH > 0) {
+      const fit = Math.min(paneW / item.w, paneH / item.h);
+      const displayW = item.w * fit;
+      const displayH = item.h * fit;
+      maxX = Math.max(0, (displayW * nextScale - paneW) / 2);
+      maxY = Math.max(0, (displayH * nextScale - paneH) / 2);
+    }
+  }
   return {
     scale: nextScale,
     x: Math.min(maxX, Math.max(-maxX, x)),
@@ -100,6 +119,9 @@ export interface DetailProps {
   matte: boolean;
   /** 沉浸模式：隐藏导航、检查器和图注，只留画面与退出提示。 */
   immersive: boolean;
+  /** 单色预览状态与切换回调。 */
+  mono?: boolean;
+  onToggleMono?: () => void;
   onBack: () => void;
   onOpenDetail: (id: string) => void;
   onToggleInfo: () => void;
@@ -113,16 +135,28 @@ interface PaneProps {
   paths: TierPaths;
   apiMode: boolean;
   originalProxy: boolean;
-  /** 只有正中那一屏接手势；左右邻屏只是滑动时的视觉副本。 */
-  active: boolean;
+  /** 只有正中那一屏接手势；滑动中的两屏只是视觉副本。 */
+  interactive: boolean;
+  /** 是否允许加载/保留锐利层：滑动期间 outgoing 与 incoming 都保持。 */
+  showSharp: boolean;
   onNavigate: (direction: -1 | 1) => void;
+  onClose: () => void;
 }
 
 /**
  * 一屏 = 一张图。信息不在这里——标题/元数据/标签/相似条在左侧检查器。
  * 图片自己支持：双指/Ctrl+滚轮缩放、放大后拖拽平移、双击复位；未放大时左右拖拽换图。
  */
-function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneProps) {
+function Pane({
+  item,
+  paths,
+  apiMode,
+  originalProxy,
+  interactive,
+  showSharp,
+  onNavigate,
+  onClose,
+}: PaneProps) {
   // 底色永远是 t512：邻屏只拉这一档做占位，居中后才沿锐利档升档。
   // 环境层用的也是同一个 t512 URL，缓存里只有一份。
   const preview = tierUrl(paths, 't512', item.id);
@@ -154,28 +188,28 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
   });
   const sharp = sharpState.id === item.id ? sharpState : { id: item.id, index: 0, loaded: false, failed: false };
   const sharpIndex = sharpLadder.length === 0 ? 0 : Math.min(sharp.index, sharpLadder.length - 1);
-  // 邻屏不拉锐利档：只有居中这一屏升档。
-  const sharpSrc = active && sharpLadder.length > 0 ? sharpLadder[sharpIndex] : '';
+  // 邻屏不拉锐利档；但滑动中的 incoming/outgoing 要继续保留锐利层，不能退回 t512。
+  const sharpSrc = showSharp && sharpLadder.length > 0 ? sharpLadder[sharpIndex] : '';
   const sharpLoaded = sharp.loaded && sharp.index === sharpIndex;
   // 升档时旧锐利层继续兜底，等新档加载完成再交接，避免中间闪回 t512。
   const [lastSharp, setLastSharp] = useState<{ id: string; src: string }>({ id: '', src: '' });
   const keepSharp =
-    active && lastSharp.id === item.id && lastSharp.src !== '' && lastSharp.src !== sharpSrc
+    showSharp && lastSharp.id === item.id && lastSharp.src !== '' && lastSharp.src !== sharpSrc
       ? lastSharp.src
       : '';
 
   // 首屏先给 1024，加载完成后再等一拍升 2048：不和首屏、也不和相邻图抢带宽。
   useEffect(() => {
-    if (!active || !sharp.loaded || sharpIndex + 1 >= sharpLadder.length) return;
+    if (!showSharp || !sharp.loaded || sharpIndex + 1 >= sharpLadder.length) return;
     if (slowNetwork()) return;
     const timer = window.setTimeout(() => {
       setSharpState({ id: item.id, index: sharpIndex + 1, loaded: false, failed: false });
     }, 700);
     return () => window.clearTimeout(timer);
-  }, [active, item.id, sharpIndex, sharp.loaded, sharpLadder.length]);
+  }, [showSharp, item.id, sharpIndex, sharp.loaded, sharpLadder.length]);
 
   // 只有底色和锐利档都失败才是真的看不到图；锐利档失败还有 t512 兜底。
-  const failed = active && base.failed && (sharpLadder.length === 0 || sharp.failed);
+  const failed = interactive && base.failed && (sharpLadder.length === 0 || sharp.failed);
   const original = originalUrl(paths, item, apiMode, originalProxy);
 
   const retry = () => {
@@ -189,17 +223,58 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
   zoomRef.current = zoom;
   const paneRef = useRef<HTMLDivElement | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const pinchRef = useRef<{ dist: number; scale: number } | null>(null);
+  const pinchRef = useRef<{
+    dist: number;
+    scale: number;
+    panX: number;
+    panY: number;
+    mx: number;
+    my: number;
+  } | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
+  // 双指抬起一指后，剩余手指的第一次抬手不再按“滑动翻页”判定。
+  const suppressSwipe = useRef(false);
   const wheelDx = useRef(0);
   const wheelReset = useRef(0);
   const lastNav = useRef(0);
+
+  // 屏幕交出手势（开始滑动）时清掉未完成的手指状态，避免回落后误判双指/拖拽。
+  useEffect(() => {
+    if (interactive) return;
+    pointers.current.clear();
+    pinchRef.current = null;
+    dragRef.current = null;
+    suppressSwipe.current = false;
+  }, [interactive]);
+
+  // 详情键盘缩放：+ / - / 0（仅作用于当前活跃屏）。
+  useEffect(() => {
+    if (!interactive) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('.cmdk')) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as Element | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        setZoom((cur) => clampZoom(cur.scale * 1.35, cur.x, cur.y, paneRef.current, item));
+      } else if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        setZoom((cur) => clampZoom(cur.scale / 1.35, cur.x, cur.y, paneRef.current, item));
+      } else if (event.key === '0' && zoomRef.current.scale > 1) {
+        event.preventDefault();
+        setZoom(NO_ZOOM);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [interactive, item]);
 
   // 滚轮：Ctrl/⌘ = 缩放；放大后 = 平移图片；1× 时横向 wheel = 上/下一张。
   // 触控板双指横滑在 Chrome/Edge 里就是带 deltaX 的 wheel，不能只处理 ctrlKey。
   useEffect(() => {
     const node = paneRef.current;
-    if (!node || !active) return;
+    if (!node || !interactive) return;
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
@@ -212,7 +287,15 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
           Math.max(1, current.scale * Math.exp(-event.deltaY * 0.002)),
         );
         const ratio = nextScale / current.scale;
-        setZoom(clampZoom(nextScale, px - (px - current.x) * ratio, py - (py - current.y) * ratio));
+        setZoom(
+          clampZoom(
+            nextScale,
+            px - (px - current.x) * ratio,
+            py - (py - current.y) * ratio,
+            node,
+            item,
+          ),
+        );
         return;
       }
 
@@ -226,7 +309,10 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
 
       if (zoomRef.current.scale > 1) {
         const current = zoomRef.current;
-        setZoom(clampZoom(current.scale, current.x + horizontal, current.y + vertical));
+        // 与画布自然滚动一致：滚轮向右/下，内容向左/上移动。
+        setZoom(
+          clampZoom(current.scale, current.x - horizontal, current.y - vertical, node, item),
+        );
         return;
       }
 
@@ -249,21 +335,31 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
       node.removeEventListener('wheel', onWheel);
       window.clearTimeout(wheelReset.current);
     };
-  }, [active, onNavigate]);
+  }, [interactive, item, onNavigate]);
 
   const onPointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!active) return;
+      if (!interactive) return;
+      // 只接管左键拖拽/缩放；右键与中键留给浏览器菜单和手势。
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
       const node = event.currentTarget;
       node.setPointerCapture?.(event.pointerId);
       pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (pointers.current.size >= 2) {
         const [first, second] = [...pointers.current.values()];
+        const box = node.getBoundingClientRect();
+        const current = zoomRef.current;
         pinchRef.current = {
           dist: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
-          scale: zoomRef.current.scale,
+          scale: current.scale,
+          panX: current.x,
+          panY: current.y,
+          // 双指中点相对 pane 中心的坐标：缩放围绕真实捏合点，而不是屏幕中心。
+          mx: (first.x + second.x) / 2 - (box.left + box.width / 2),
+          my: (first.y + second.y) / 2 - (box.top + box.height / 2),
         };
         dragRef.current = null;
+        suppressSwipe.current = false;
         return;
       }
       dragRef.current = {
@@ -273,20 +369,29 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
         panY: zoomRef.current.y,
       };
     },
-    [active],
+    [interactive],
   );
 
   const onPointerMove = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!active || !pointers.current.has(event.pointerId)) return;
+      if (!interactive || !pointers.current.has(event.pointerId)) return;
       pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
       const pinch = pinchRef.current;
       if (pinch && pointers.current.size >= 2) {
         const [first, second] = [...pointers.current.values()];
         const distance = Math.max(1, Math.hypot(first.x - second.x, first.y - second.y));
-        const current = zoomRef.current;
-        setZoom(clampZoom(pinch.scale * (distance / pinch.dist), current.x, current.y));
+        const nextScale = Math.min(MAX_ZOOM, Math.max(1, pinch.scale * (distance / pinch.dist)));
+        const ratio = nextScale / pinch.scale;
+        setZoom(
+          clampZoom(
+            nextScale,
+            pinch.mx - (pinch.mx - pinch.panX) * ratio,
+            pinch.my - (pinch.my - pinch.panY) * ratio,
+            paneRef.current,
+            item,
+          ),
+        );
         return;
       }
 
@@ -295,39 +400,70 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
       const dx = event.clientX - drag.startX;
       const dy = event.clientY - drag.startY;
       if (zoomRef.current.scale > 1) {
-        setZoom(clampZoom(zoomRef.current.scale, drag.panX + dx, drag.panY + dy));
+        setZoom(
+          clampZoom(
+            zoomRef.current.scale,
+            drag.panX + dx,
+            drag.panY + dy,
+            paneRef.current,
+            item,
+          ),
+        );
       }
     },
-    [active],
+    [interactive, item],
   );
 
   const onPointerUp = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!active) return;
+      if (!interactive) return;
       pointers.current.delete(event.pointerId);
-      const wasPinch = !!pinchRef.current;
-      if (pointers.current.size < 2) pinchRef.current = null;
+      if (pinchRef.current) {
+        pinchRef.current = null;
+        if (pointers.current.size === 1) {
+          // 从双指过渡到单指：立即把剩余手指的位置设为新的拖拽起点，
+          // 后续可以无缝继续平移，同时抑制这一次抬手被误判为翻页。
+          const [remaining] = pointers.current.values();
+          dragRef.current = {
+            startX: remaining.x,
+            startY: remaining.y,
+            panX: zoomRef.current.x,
+            panY: zoomRef.current.y,
+          };
+          suppressSwipe.current = true;
+        } else {
+          dragRef.current = null;
+        }
+        return;
+      }
       const drag = dragRef.current;
       dragRef.current = null;
-      if (wasPinch || !drag || zoomRef.current.scale > 1) return;
+      if (suppressSwipe.current) {
+        suppressSwipe.current = false;
+        return;
+      }
+      if (!drag || zoomRef.current.scale > 1) return;
       const dx = event.clientX - drag.startX;
       const dy = event.clientY - drag.startY;
       if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.2) {
         onNavigate(dx < 0 ? 1 : -1);
+      } else if (event.pointerType === 'touch' && dy > 92 && dy > Math.abs(dx) * 1.4) {
+        onClose();
       }
     },
-    [active, onNavigate],
+    [interactive, onNavigate, onClose],
   );
 
   const onPointerCancel = useCallback(() => {
     pointers.current.clear();
     pinchRef.current = null;
     dragRef.current = null;
+    suppressSwipe.current = false;
   }, []);
 
   const onDoubleClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (!active) return;
+      if (!interactive) return;
       const current = zoomRef.current;
       if (current.scale > 1) {
         setZoom(NO_ZOOM);
@@ -336,9 +472,9 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
       const box = event.currentTarget.getBoundingClientRect();
       const px = event.clientX - (box.left + box.width / 2);
       const py = event.clientY - (box.top + box.height / 2);
-      setZoom(clampZoom(2, -px, -py));
+      setZoom(clampZoom(2, -px, -py, paneRef.current, item));
     },
-    [active],
+    [interactive, item],
   );
 
   // 底色与锐利层同步缩放：两层用同一个变换，升级时不会有一层留在原位。
@@ -406,13 +542,24 @@ function Pane({ item, paths, apiMode, originalProxy, active, onNavigate }: PaneP
             />
           ) : null}
         </div>
+        {interactive && zoom.scale > 1.01 ? (
+          <button
+            type="button"
+            className="view__zoom-pill"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => setZoom(NO_ZOOM)}
+            title="点击复位 100%（0）"
+          >
+            {Math.round(zoom.scale * 100)}% · 复位
+          </button>
+        ) : null}
         {failed ? (
           <div
             className="view__error"
-            role={active ? 'alert' : undefined}
+            role={interactive ? 'alert' : undefined}
             // 左右邻屏只是滑动时的视觉副本：别让它们的按钮进入 Tab 序列，
             // 也别让三块错误态同时被读屏播报。
-            inert={!active}
+            inert={!interactive}
             onPointerDown={(event) => event.stopPropagation()}
           >
             <p className="view__error-title">这张图暂时加载不出来</p>
@@ -448,6 +595,8 @@ export function Detail({
   playing,
   matte,
   immersive,
+  mono = false,
+  onToggleMono,
   onBack,
   onOpenDetail,
   onToggleInfo,
@@ -464,6 +613,9 @@ export function Detail({
   slideRef.current = slide;
   const trackRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLElement | null>(null);
+  const filmstripRef = useRef<HTMLDivElement | null>(null);
+  /** 滑动中点了胶卷：先提交当前动画，落地后再切到用户点的目标。 */
+  const pendingFilmstrip = useRef<string | null>(null);
   const immersiveExitRef = useRef<HTMLButtonElement | null>(null);
   const wasImmersive = useRef(immersive);
 
@@ -533,6 +685,18 @@ export function Detail({
     let hideTimer = 0;
 
     const clearHide = () => window.clearTimeout(hideTimer);
+    const scheduleHide = () => {
+      clearHide();
+      hideTimer = window.setTimeout(() => {
+        // 焦点仍在侧栏内或命令面板打开时保持浮出，其余情况自动收回。
+        if (rail.contains(document.activeElement)) return;
+        if (document.querySelector('.cmdk')) {
+          scheduleHide();
+          return;
+        }
+        root.classList.remove('is-rail-peek');
+      }, 2600);
+    };
 
     // 不做 getBoundingClientRect：拖动图片时每帧都要跑，读布局太贵。
     // 指针落在已浮出的侧栏上（target 在 rail 内）即保持；否则按贴边距离判定。
@@ -546,9 +710,14 @@ export function Detail({
       clearHide();
       root.classList.toggle('is-rail-peek', atEdge(event));
     };
-    // 触屏没有 hover 的 pointermove：按下时同样判定一次，贴边轻点即可唤出。
+    // 触屏没有 hover 的 pointermove：按下时同样判定一次，贴边轻点即可唤出；
+    // 触控唤出也必须走延时收回复位，避免 is-rail-peek 永久粘在 <html> 上。
     const onPointerDown = (event: PointerEvent) => {
-      if (event.pointerType === 'touch') onPointer(event);
+      if (event.pointerType !== 'touch') return;
+      clearHide();
+      const show = atEdge(event);
+      root.classList.toggle('is-rail-peek', show);
+      if (show) scheduleHide();
     };
     // 键盘：Tab / Shift+Tab 可能把焦点送进侧栏，先同步浮出；焦点没落进侧栏时 1.2s 收回。
     const onKeyDown = (event: KeyboardEvent) => {
@@ -591,12 +760,22 @@ export function Detail({
   // 这里再 new Image() 拉同一张只会制造重复请求。
 
   // 路由换了图：与"正中那张"比索引定方向。不相邻（相似条跳转 / 深链）就直接落位。
-  useEffect(() => {
+  // 用 layout effect 在浏览器绘制前提交，避免新旧两帧之间把目标图当中心图闪一下。
+  useLayoutEffect(() => {
     const base = slideRef.current ? slideRef.current.to : centerRef.current;
-    if (item.id === base.id) return;
+    if (item.id === base.id) {
+      // 同一条目的数据可能被刷新（例如补齐锐利档）：滑动提交后再同步最新对象。
+      if (!slideRef.current && centerRef.current !== item) setCenter(item);
+      return;
+    }
     const fromIndex = items.findIndex((entry) => entry.id === base.id);
     const toIndex = items.findIndex((entry) => entry.id === item.id);
-    if (fromIndex < 0 || toIndex < 0 || Math.abs(toIndex - fromIndex) !== 1) {
+    if (
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      Math.abs(toIndex - fromIndex) !== 1
+    ) {
       setCenter(item);
       setSlide(null);
       return;
@@ -605,17 +784,54 @@ export function Detail({
   }, [item, items]);
 
   // 滑动动画走完：提交中心、卸下旧屏。target 必须是 track 本身。
-  const commitSlide = useCallback((event: React.AnimationEvent<HTMLDivElement>) => {
-    if (event.target !== trackRef.current) return;
+  // animationend / animationcancel / fallback timer 都会调用，必须是幂等的。
+  const commitSlide = useCallback((event?: React.AnimationEvent<HTMLDivElement>) => {
+    if (event && event.target !== trackRef.current) return;
+    // 轨道上还可能挂别的动画（例如展开揭幕）；只认左右滑动的关键帧。
+    if (event && !event.animationName.startsWith('pane-')) return;
     const active = slideRef.current;
     if (!active) return;
+    slideRef.current = null;
     setCenter(active.to);
     setSlide(null);
   }, []);
 
+  // 动画事件在部分环境（后台标签页、减少动效、被取消）可能不触发：
+  // 用与 CSS 420ms 对齐的兜底定时器收口，并在卸载/提交后清理。
+  useEffect(() => {
+    if (!slide) return;
+    const timer = window.setTimeout(() => commitSlide(), 420 + 80);
+    return () => window.clearTimeout(timer);
+  }, [slide, commitSlide]);
+
+  // 滑动中点击胶卷时不能在同一批更新里直接换路由（旧动画的 cancel 会打断新动画）；
+  // 等当前 slide 真正提交后再执行点击目标。
+  useEffect(() => {
+    if (slide) return;
+    const pending = pendingFilmstrip.current;
+    if (!pending) return;
+    pendingFilmstrip.current = null;
+    if (pending !== center.id) onOpenDetail(pending);
+  }, [slide, center.id, onOpenDetail]);
+
+  // React 的合成事件没有 onAnimationCancel，用原生监听补上：
+  // 动画被中断（class 变化/元素卸载）时同样要收口，避免卡在 slide 状态。
+  useEffect(() => {
+    const node = trackRef.current;
+    if (!node) return;
+    const onCancel = (event: AnimationEvent) => {
+      if (!event.animationName.startsWith('pane-')) return;
+      commitSlide();
+    };
+    node.addEventListener('animationcancel', onCancel);
+    return () => node.removeEventListener('animationcancel', onCancel);
+  }, [commitSlide]);
+
   // ←/→/Esc/I/H。滑动进行中不接新指令。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // 命令面板打开时，详情快捷键让位给面板（Esc / 方向键 / 单键都被面板接管）。
+      if (document.querySelector('.cmdk')) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target;
       if (target instanceof Element && target.closest('input, textarea, select')) return;
@@ -681,7 +897,9 @@ export function Detail({
   const [veiled, setVeiled] = useState(() => expanding());
   useEffect(() => {
     if (!veiled) return;
-    const timer = window.setTimeout(() => setVeiled(false), 520);
+    // 与 expandRevealDelay() + 160ms 的揭示动画精确对齐；
+    // 提前在 520ms 收口会 cancel 掉还没播完的淡入（延迟较大时尤其明显）。
+    const timer = window.setTimeout(() => setVeiled(false), expandRevealDelay() + 160 + 32);
     return () => window.clearTimeout(timer);
   }, [veiled]);
 
@@ -700,27 +918,40 @@ export function Detail({
     return () => animation.cancel();
   }, [veiled]);
 
-  const routeIndex = items.findIndex((entry) => entry.id === item.id);
+  // 滑动提交前，画面/环境层/图注仍以退出中的那张为准，避免目标图提前跳变。
+  // 邻屏索引也必须从“已提交的中心图”推，而不是从目标路由推。
+  const displayItem = slide ? slide.from : center;
+  const displayIndex = items.findIndex((entry) => entry.id === displayItem.id);
 
   // 底部胶卷：以当前图为中心，左右各取几张相邻图，暗示「一条无限胶卷」。
   const filmstrip =
-    routeIndex < 0
+    displayIndex < 0
       ? []
       : items.slice(
-          Math.max(0, routeIndex - FILMSTRIP_RADIUS),
-          Math.min(items.length, routeIndex + FILMSTRIP_RADIUS + 1),
+          Math.max(0, displayIndex - FILMSTRIP_RADIUS),
+          Math.min(items.length, displayIndex + FILMSTRIP_RADIUS + 1),
         );
+
+  // 底部胶卷自动将当前缩略图平滑居中。
+  useEffect(() => {
+    const strip = filmstripRef.current;
+    if (!strip) return;
+    const current = strip.querySelector<HTMLElement>('.view__filmstrip-item.is-current');
+    if (!current) return;
+    const targetLeft = current.offsetLeft - strip.clientWidth / 2 + current.clientWidth / 2;
+    strip.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+  }, [displayItem.id]);
 
   // 邻屏（±1）挂载时已经各拉一张 t512；这里只补窗口外围的 ±2/±3。
   // 停留 800ms 后再预取：首屏与邻屏先拿到带宽，连续快速翻页时旧的定时器被清掉，
   // 不会为中途掠过、根本没停留的图浪费流量。同一 URL 只预取一次（见上面的 Set）。
   useEffect(() => {
-    if (routeIndex < 0 || slowNetwork()) return;
+    if (displayIndex < 0 || slowNetwork()) return;
     const timer = window.setTimeout(() => {
-      prefetchPreviewWindow(items, routeIndex, paths);
+      prefetchPreviewWindow(items, displayIndex, paths);
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [routeIndex, items, paths]);
+  }, [displayIndex, items, paths]);
 
   const navigateDir = useCallback(
     (direction: -1 | 1) => {
@@ -739,9 +970,11 @@ export function Detail({
       ? [undefined, slide.from, slide.to]
       : [slide.to, slide.from, undefined]
     : [
-        routeIndex > 0 ? items[routeIndex - 1] : undefined,
-        item,
-        routeIndex >= 0 && routeIndex + 1 < items.length ? items[routeIndex + 1] : undefined,
+        displayIndex > 0 ? items[displayIndex - 1] : undefined,
+        center,
+        displayIndex >= 0 && displayIndex + 1 < items.length
+          ? items[displayIndex + 1]
+          : undefined,
       ];
 
   const trackClass =
@@ -765,7 +998,7 @@ export function Detail({
       {/* 环境层：同一张图的低分辨率副本，模糊 + 缓漂移，给 contain 留下的黑边一点空气。 */}
       <div
         className="view__ambient"
-        style={{ backgroundImage: `url("${tierUrl(paths, 't512', item.id)}")` }}
+        style={{ backgroundImage: `url("${tierUrl(paths, 't512', displayItem.id)}")` }}
         aria-hidden="true"
       />
       <div className="view__stage">
@@ -778,8 +1011,11 @@ export function Detail({
                 paths={paths}
                 apiMode={apiMode}
                 originalProxy={originalProxy}
-                active={pane.id === item.id && !slide}
+                interactive={!slide && pane.id === center.id}
+                // 滑动期间 outgoing 保留已加载锐利层，incoming 也继续升档。
+                showSharp={slide ? true : pane.id === center.id}
                 onNavigate={navigateDir}
+                onClose={onBack}
               />
             ) : (
               <div className="view__pane" key={'empty-' + paneIndex} aria-hidden="true" />
@@ -790,20 +1026,89 @@ export function Detail({
       <div className="view__scrim" aria-hidden="true" />
       {playing ? <div className="view__playbar" key={item.id} aria-hidden="true" /> : null}
 
-      {/* 左下 Hero 图注：角色 · 作品 作主标题，尺寸/分级/日期退成一行小字。 */}
-      <div className="view__caption view__chrome" key={item.id}>
-        <span className="view__caption-name">{heroTitleOf(item)}</span>
+      {/* 左下 Hero 图注：角色 · 作品 作主标题（最多两行不轻易腰斩），尺寸/分级/日期/序号退成一行小字。 */}
+      <div className="view__caption view__chrome" key={displayItem.id}>
+        <span className="view__caption-name">{heroTitleOf(displayItem)}</span>
         <span className="view__caption-meta">
-          {Math.round(item.w)} × {Math.round(item.h)}
+          {displayIndex >= 0 ? (
+            <>
+              <span>
+                {String(displayIndex + 1).padStart(2, '0')} / {items.length}
+              </span>
+              <span className="view__caption-sep" aria-hidden="true">·</span>
+            </>
+          ) : null}
+          {Math.round(displayItem.w)} × {Math.round(displayItem.h)}
           <span className="view__caption-sep" aria-hidden="true">·</span>
-          {ratingLabel(item.rt)}
+          {ratingLabel(displayItem.rt)}
           <span className="view__caption-sep" aria-hidden="true">·</span>
-          {formatDateTime(item.mtime).slice(0, 10)}
+          {formatDateTime(displayItem.mtime).slice(0, 10)}
         </span>
       </div>
 
-      {/* 右上浮动工具 pill：信息 / 全屏 / 关闭。抽屉打开时让位给抽屉。 */}
+      {/* 右上统一浮动玻璃工具舱：放映 / 留白 / 单色 / 暂存 / 沉浸 | 信息 / 全屏 / 关闭。 */}
       <div className="view__topbar view__chrome" role="group" aria-label="详情工具">
+        <button
+          type="button"
+          className={'view__tool view__tool--aux' + (playing ? ' is-on' : '')}
+          onClick={onTogglePlay}
+          title={playing ? '暂停放映（P）' : '自动放映（P）'}
+          aria-label={playing ? '暂停放映（P）' : '自动放映（P）'}
+          aria-pressed={playing}
+        >
+          {playing ? (
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+              <path d="M9 5v14" />
+              <path d="M15 5v14" />
+            </svg>
+          ) : (
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M8 5.5v13l11-6.5z" />
+            </svg>
+          )}
+        </button>
+        <button
+          type="button"
+          className={'view__tool view__tool--aux' + (matte ? ' is-on' : '')}
+          onClick={onToggleMatte}
+          title={matte ? '退出留白画框（M）' : '留白画框（M）'}
+          aria-label={matte ? '退出留白画框（M）' : '留白画框（M）'}
+          aria-pressed={matte}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3.5" y="3.5" width="17" height="17" rx="1.5" />
+            <rect x="7" y="7" width="10" height="10" rx="0.8" />
+          </svg>
+        </button>
+        {onToggleMono ? (
+          <button
+            type="button"
+            className={'view__tool view__tool--aux' + (mono ? ' is-on' : '')}
+            onClick={onToggleMono}
+            title={mono ? '恢复彩色（N）' : '单色预览（N）'}
+            aria-label={mono ? '恢复彩色（N）' : '单色预览（N）'}
+            aria-pressed={mono}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={'view__tool view__tool--aux' + (immersive ? ' is-on' : '')}
+          onClick={onToggleImmersive}
+          title="沉浸模式（H）"
+          aria-label="沉浸模式（H）"
+          aria-pressed={immersive}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+            <circle cx="12" cy="12" r="2.5" />
+          </svg>
+        </button>
+        <span className="view__topbar-sep" aria-hidden="true" />
         <button
           type="button"
           className={'view__tool' + (infoOpen ? ' is-on' : '')}
@@ -846,16 +1151,16 @@ export function Detail({
         </button>
       </div>
 
-      {/* 左右边缘翻页热区：半透明箭头，鼠标靠近才显形。 */}
+      {/* 左右边缘翻页热区：高对比毛玻璃圆钮，贴靠外缘不遮主体。 */}
       <button
         type="button"
         className="view__edge view__edge--prev view__chrome"
         onClick={() => navigateDir(-1)}
-        disabled={routeIndex <= 0}
+        disabled={displayIndex <= 0}
         title="上一张（←）"
         aria-label="上一张（←）"
       >
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="m15 5-7 7 7 7" />
         </svg>
       </button>
@@ -863,27 +1168,45 @@ export function Detail({
         type="button"
         className="view__edge view__edge--next view__chrome"
         onClick={() => navigateDir(1)}
-        disabled={routeIndex < 0 || routeIndex + 1 >= items.length}
+        disabled={displayIndex < 0 || displayIndex + 1 >= items.length}
         title="下一张（→）"
         aria-label="下一张（→）"
       >
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="m9 5 7 7-7 7" />
         </svg>
       </button>
 
-      {/* 底部胶卷：相邻若干张，当前高亮，点一下即换图。 */}
+      {/* 底部连续居中胶卷：支持滚轮横滚与点击直达。 */}
       {filmstrip.length > 1 ? (
-        <div className="view__filmstrip view__chrome" role="group" aria-label="相邻图片">
+        <div
+          className="view__filmstrip view__chrome"
+          ref={filmstripRef}
+          role="group"
+          aria-label="相邻图片"
+          onWheel={(event) => {
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+              event.currentTarget.scrollLeft += event.deltaY;
+            }
+          }}
+        >
           {filmstrip.map((entry) => (
             <button
               key={entry.id}
               type="button"
-              className={'view__filmstrip-item' + (entry.id === item.id ? ' is-current' : '')}
-              onClick={() => onOpenDetail(entry.id)}
+              className={'view__filmstrip-item' + (entry.id === displayItem.id ? ' is-current' : '')}
+              onClick={() => {
+                // 滑动中先把当前 slide 安全提交；目标延后到提交后的 effect 里再切。
+                if (slideRef.current) {
+                  pendingFilmstrip.current = entry.id;
+                  commitSlide();
+                  return;
+                }
+                if (entry.id !== item.id) onOpenDetail(entry.id);
+              }}
               title={heroTitleOf(entry)}
               aria-label={heroTitleOf(entry)}
-              aria-current={entry.id === item.id ? 'true' : undefined}
+              aria-current={entry.id === displayItem.id ? 'true' : undefined}
             >
               <img
                 src={tierUrl(paths, 't256', entry.id)}

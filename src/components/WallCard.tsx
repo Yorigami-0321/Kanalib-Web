@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { gridImageAttrs, gridSources, spotlightSources } from '../lib/assetUrl';
 import type { Rect } from '../lib/expand';
 import {
@@ -10,6 +10,7 @@ import {
   isOpaqueName,
   ratingLabel,
 } from '../lib/format';
+import { heroTitleOf } from '../lib/itemDetail';
 import { titleSizeForWidth } from '../lib/world';
 import type { TagTriple, TierPaths, WallItem } from '../source/types';
 import type { TileRect } from '../lib/world';
@@ -17,12 +18,17 @@ import type { TileRect } from '../lib/world';
 export interface WallCardProps {
   item: WallItem;
   index: number;
+  /** 唯一实例键（含格子坐标）：同一张图出现多次时用来区分被操作的那一张。 */
+  tileKey: string;
   paths: TierPaths;
   rect: TileRect;
   /** 画布相机缩放；用于按屏幕实际宽度选缩略档（srcset）。 */
   displayScale?: number;
-  /** 单击聚焦：卡片在布局里占更大的 rect（周围图被挤开），信息进侧栏。 */
+  dense?: boolean;
+  /** 单击聚焦：浮雕式原位抬升放大（非破坏性，邻图不产生空洞）。 */
   spotlight?: boolean;
+  /** 指针按压瞬态反馈。 */
+  pressed?: boolean;
   /** 这张卡是不是"当前项"（刚点开 / 刚右键看概要的那一张）。 */
   current?: boolean;
   /**
@@ -38,16 +44,17 @@ export interface WallCardProps {
   excludeTag?: string;
   /** 画布 roving tabindex：只有当前卡是 0，其余为 -1。 */
   tabIndex?: number;
-  onFocusIndex?: (index: number) => void;
-  /** 右键 / 长按概要：信息直接叠在卡片上（Folia 图4 那种），不再弹浮层小卡。 */
+  onFocusIndex?: (index: number, tileKey: string) => void;
+  /** 右键 / 长按概要：大卡直接叠在卡内，小卡由外层 Quick-Peek 浮卡承接。 */
   summary?: boolean;
   onCloseSummary?: () => void;
+  onTagClick?: (tag: string) => void;
   /**
    * 双击 / Enter 展开全屏。origin 是卡片矩形，详情页用它做"图片从卡片长到全屏"的
    * 共享元素动画；键盘路径没有矩形，传 undefined 就直接切。
    */
-  onOpen: (item: WallItem, index: number, origin?: Rect) => void;
-  onSummary: (item: WallItem) => void;
+  onOpen: (item: WallItem, index: number, origin?: Rect, src?: string, tileKey?: string) => void;
+  onSummary: (item: WallItem, anchor?: Rect, tileKey?: string) => void;
   /** 键盘 Space = 聚焦（指针单击的键盘等价物）；已经聚焦时再按 = 退出聚焦。 */
   onSpotlight?: (item: WallItem, index: number, tile: HTMLElement) => void;
 }
@@ -147,7 +154,8 @@ function extractTimestampFromFilename(filename: string): string | null {
  * 不再把「文件日期」顶成最大字号主标题（整屏重复日期像文件管理器），
  * 而是降级为次级 meta 行；标题位留空。
  */
-function cardTitleOf(item: WallItem): { title: string; meta: string | null } {
+const CARD_TITLE_CACHE = new WeakMap<WallItem, { title: string; meta: string | null }>();
+function computeCardTitle(item: WallItem): { title: string; meta: string | null } {
   const base = item.n.replace(/\.[^.]+$/, '');
   // 先从文件名提取常见时间戳（如 Pixiv illust_106877856_20230820_141506.png）。
   const tsFromName = extractTimestampFromFilename(base);
@@ -158,6 +166,13 @@ function cardTitleOf(item: WallItem): { title: string; meta: string | null } {
   }
   if (opaque) return { title: '', meta: null };
   return { title: displayTitle(item.n), meta: null };
+}
+function cardTitleOf(item: WallItem): { title: string; meta: string | null } {
+  const cached = CARD_TITLE_CACHE.get(item);
+  if (cached) return cached;
+  const result = computeCardTitle(item);
+  CARD_TITLE_CACHE.set(item, result);
+  return result;
 }
 
 /** 卡片内方向键：把焦点交给几何上最近的同层卡片。 */
@@ -227,10 +242,13 @@ function focusCardNeighbor(event: React.KeyboardEvent<HTMLElement>): boolean {
 export const WallCard = memo(function WallCard({
   item,
   index,
+  tileKey,
   paths,
   rect,
   displayScale = 1,
+  dense = false,
   spotlight = false,
+  pressed = false,
   current,
   enter = false,
   enterDelay = 0,
@@ -240,6 +258,7 @@ export const WallCard = memo(function WallCard({
   onFocusIndex,
   summary = false,
   onCloseSummary,
+  onTagClick,
   onOpen,
   onSummary,
   onSpotlight,
@@ -251,12 +270,33 @@ export const WallCard = memo(function WallCard({
   );
   const [tierIndex, setTierIndex] = useState(0);
   const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const mediaRef = useRef<HTMLDivElement | null>(null);
+  const loadedRef = useRef(false);
+  const markLoaded = useCallback(() => {
+    loadedRef.current = true;
+    const img = imgRef.current;
+    img?.classList.add('is-loaded');
+    (mediaRef.current ?? img?.closest<HTMLDivElement>('.tile__media'))?.classList.remove(
+      'is-loading',
+    );
+  }, []);
+  const attachImg = useCallback((node: HTMLImageElement | null) => {
+    imgRef.current = node;
+    if (node?.complete && node.naturalWidth > 0) markLoaded();
+  }, [markLoaded]);
   const failedSrc = useRef<string | null>(null);
   /** 聚焦换图窗口：锐利档解码完成前继续显示旧画面（holdSrc），避免基线 JPEG 半解码白带。 */
   const [spotReady, setSpotReady] = useState(false);
-  const [holdSrc, setHoldSrc] = useState<string | null>(null);
+  const [holdSrc, setHoldSrc] = useState<{ id: string; src: string } | null>(null);
+  const imageSrc =
+    spotlight && !spotReady && holdSrc?.id === item.id
+      ? holdSrc.src
+      : sources[tierIndex] ?? sources[0];
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (img?.complete && img.naturalWidth > 0) markLoaded();
+  }, [imageSrc, markLoaded]);
 
   // 聚焦切换时换一套 sources，失败档归零；加载态不重置——已经显示的图继续可见。
   // 锐利档先离屏 decode()，整帧解码完才替换 src：data/t1024 是基线 JPEG，
@@ -270,7 +310,8 @@ export const WallCard = memo(function WallCard({
       setHoldSrc(null);
       return;
     }
-    setHoldSrc(imgRef.current?.currentSrc || null);
+    const currentSrc = imgRef.current?.currentSrc;
+    setHoldSrc(currentSrc ? { id: item.id, src: currentSrc } : null);
     setSpotReady(false);
     let alive = true;
     const tryTier = (index: number) => {
@@ -299,23 +340,41 @@ export const WallCard = memo(function WallCard({
   }, [spotlight, item.id, sources]);
 
   // updater 必须是纯函数（StrictMode 下会跑两次），降级判定放在外面。
-  const handleError = useCallback(() => {
-    if (failedSrc.current === sources[tierIndex]) return;
-    failedSrc.current = sources[tierIndex] ?? null;
-    if (tierIndex + 1 < sources.length) setTierIndex(tierIndex + 1);
-    else setFailed(true);
-  }, [sources, tierIndex]);
+  const handleError = useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement>) => {
+      const img = event.currentTarget;
+      const actual = img.currentSrc || img.src || sources[tierIndex] || '';
+      const same = (left: string, right: string) => {
+        if (!left || !right) return left === right;
+        try {
+          return new URL(left, document.baseURI).href === new URL(right, document.baseURI).href;
+        } catch {
+          return left === right;
+        }
+      };
+      if (failedSrc.current && same(failedSrc.current, actual)) return;
+      failedSrc.current = actual;
+      const failedIndex = sources.findIndex((source) => same(source, actual));
+      const next = failedIndex >= 0 ? failedIndex + 1 : tierIndex + 1;
+      if (next < sources.length) setTierIndex(next);
+      else setFailed(true);
+    },
+    [sources, tierIndex],
+  );
 
   const handleContextMenu = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       event.preventDefault();
       event.stopPropagation();
-      // 概要已开时再次右键 = 退出（反馈问题 4b）；App 的 pointerdown 关法
-      // 对卡片上的右键让行，由这里统一判定开/关。
-      if (summary) onCloseSummary?.();
-      else onSummary(item);
+      // 概要已开时再次右键 = 退出；大卡在卡内叠层，小卡由外层 Quick-Peek 浮卡承接。
+      if (summary) {
+        onCloseSummary?.();
+      } else {
+        const box = event.currentTarget.getBoundingClientRect();
+        onSummary(item, { x: box.left, y: box.top, w: box.width, h: box.height }, tileKey);
+      }
     },
-    [item, summary, onSummary, onCloseSummary],
+    [item, summary, onSummary, onCloseSummary, tileKey],
   );
 
   // 概要退出：summary 变 false 后停留 160ms 播淡出再卸载（动画衔接，问题 6）。
@@ -335,32 +394,85 @@ export const WallCard = memo(function WallCard({
     return () => window.clearTimeout(timer);
   }, [summary]);
   const infoMounted = summary || infoLingering;
+  const pruned = dense && !spotlight && !infoMounted;
+  const [spotAnim, setSpotAnim] = useState(false);
+  const wasSpotlight = useRef(spotlight);
+  useLayoutEffect(() => {
+    if (spotlight) {
+      wasSpotlight.current = true;
+      setSpotAnim(false);
+      return;
+    }
+    if (!wasSpotlight.current) return;
+    wasSpotlight.current = false;
+    setSpotAnim(true);
+    const timer = window.setTimeout(() => setSpotAnim(false), 420);
+    return () => window.clearTimeout(timer);
+  }, [spotlight]);
 
-  const chip = useMemo(() => chipTextOf(item, tagCounts, excludeTag), [item, tagCounts, excludeTag]);
-  const { title, meta: titleMeta } = cardTitleOf(item);
+  const chip = useMemo(
+    () => (pruned ? '' : chipTextOf(item, tagCounts, excludeTag)),
+    [pruned, item, tagCounts, excludeTag],
+  );
+  const titleInfo = useMemo(() => (pruned ? null : cardTitleOf(item)), [pruned, item]);
+  const title = titleInfo?.title ?? '' ;
+  const titleMeta = titleInfo?.meta ?? null;
   // 可访问名与图片 alt 仍要有意义：无标题时用 meta 兜底。
   const titleForA11y = title || titleMeta || '未命名作品';
   const chipLabel = chip === '—' || chip.includes('×') ? '' : chip.split(' · ')[0];
   const ariaLabel = [titleForA11y, ratingLabel(item.rt), chipLabel].filter(Boolean).join('，');
   const summaryTags = useMemo(
     () =>
-      item.tags
-        .filter((tag) => !SUMMARY_EXCLUDED_CATEGORIES.has(tag[1]))
-        .map((tag) => displayTag(tag[0])),
-    [item],
+      infoMounted
+        ? item.tags
+            .filter((tag) => !SUMMARY_EXCLUDED_CATEGORIES.has(tag[1]))
+            .slice(0, 6)
+            .map((tag) => ({ raw: tag[0], label: displayTag(tag[0]) }))
+        : [],
+    [item, infoMounted],
   );
+  const heroName = useMemo(() => (infoMounted ? heroTitleOf(item) : '' ), [item, infoMounted]);
   // 没有回退到 t512 时才让浏览器按显示宽度选档；一旦降级就固定用 src，避免再次 404。
   const gridAttrs = useMemo(
     () => (!spotlight && tierIndex === 0 ? gridImageAttrs(paths, item, rect.w * displayScale) : null),
     [spotlight, tierIndex, paths, item, rect.w, displayScale],
   );
-  const titleSize = titleSizeForWidth(rect.w);
+  const titleSize = pruned ? 0 : titleSizeForWidth(rect.w);
+  const handleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.target !== event.currentTarget) return;
+      if (focusCardNeighbor(event)) return;
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === ' ') onSpotlight?.(item, index, event.currentTarget);
+      else
+        onOpen(
+          item,
+          index,
+          undefined,
+          (imgRef.current?.currentSrc || sources[tierIndex]) ?? sources[0],
+          tileKey,
+        );
+    },
+    [item, index, onOpen, onSpotlight, sources, tierIndex, tileKey],
+  );
+  const handleFocus = useCallback(() => {
+    onFocusIndex?.(index, tileKey);
+  }, [index, onFocusIndex, tileKey]);
 
   return (
     <div
       className={
-        'tile' + (enter ? ' tile--enter' : '') + (spotlight ? ' tile--spotlight' : '')
+        'tile' +
+        (enter ? ' tile--enter' : '') +
+        (spotlight ? ' tile--spotlight' : '') +
+        (pressed ? ' is-pressed' : '') +
+        (infoMounted ? ' is-info-mounted' : '') +
+        (spotAnim ? ' is-spotlight-anim' : '')
       }
+      data-tile-key={tileKey}
       data-index={index}
       data-id={item.id}
       data-current={current || spotlight ? 'true' : undefined}
@@ -373,18 +485,7 @@ export const WallCard = memo(function WallCard({
         animationDelay: enter && enterDelay > 0 ? enterDelay + 'ms' : undefined,
       }}
       onContextMenu={handleContextMenu}
-      onKeyDown={(event) => {
-        // 卡内的「打开 / 关闭概要」是真正的 button：按键归它们自己，
-        // 卡片不能再把 Enter/空格抢走（否则 Enter 打开会变成"关概要 + 开详情"）。
-        if (event.target !== event.currentTarget) return;
-        if (focusCardNeighbor(event)) return;
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        // 不让方向键/空格冒到画布去触发平移或页面滚动。
-        event.stopPropagation();
-        if (event.key === ' ') onSpotlight?.(item, index, event.currentTarget);
-        else onOpen(item, index);
-      }}
+      onKeyDown={handleKeyDown}
       // 聚焦 / 概要态里卡内有真正的 button，卡片本身退成容器（role=group），
       // 否则「button 里嵌 button」在可访问树里是非法嵌套。
       role={spotlight || infoMounted ? 'group' : 'button'}
@@ -392,17 +493,20 @@ export const WallCard = memo(function WallCard({
       tabIndex={tabIndex}
       aria-label={ariaLabel}
       title={titleForA11y}
-      onFocus={() => onFocusIndex?.(index)}
+      onFocus={handleFocus}
     >
       {/* 圆角裁切层：卡片本体不裁切，概要遮罩要越过边界铺满最外像素（见样式注释）。 */}
-      <div className="tile__media">
+      <div
+        ref={mediaRef}
+        className={failed || loadedRef.current ? 'tile__media' : 'tile__media is-loading'}
+      >
         {failed ? (
           <span className="tile__fallback">缩略图缺失</span>
         ) : (
           <img
-            ref={imgRef}
-            className={'tile__img' + (loaded ? ' is-loaded' : '')}
-            src={spotlight && !spotReady && holdSrc ? holdSrc : sources[tierIndex]}
+            ref={attachImg}
+            className={loadedRef.current ? 'tile__img is-loaded' : 'tile__img'}
+            src={imageSrc}
             srcSet={gridAttrs?.srcSet}
             sizes={gridAttrs?.sizes}
             alt={titleForA11y}
@@ -412,14 +516,18 @@ export const WallCard = memo(function WallCard({
             fetchPriority={spotlight ? 'high' : 'auto'}
             decoding="async"
             draggable={false}
-            onLoad={() => setLoaded(true)}
+            onLoad={markLoaded}
             onError={handleError}
           />
         )}
-
-        <span className="tile__shade" />
       </div>
 
+      {/* 压暗覆盖层放在 .tile__media（overflow:hidden）之外并微扩 -1px：
+          防止 hover 放大图（GPU 合成层 EnclosingIntRect）在小数缩放/高 DPI 下比裁切框多出 1px 漏边。 */}
+      <span className="tile__shade" aria-hidden="true" />
+
+      {!pruned ? (
+        <>
       <span className="tile__chip">
         {item.fav ? '♥ ' : ''}
         {chip}
@@ -433,28 +541,15 @@ export const WallCard = memo(function WallCard({
           {item.st > 0 ? ' · ' + '★'.repeat(Math.min(5, Math.round(item.st))) : ''}
         </small>
       </span>
-
-      {spotlight && !infoMounted ? (
-        <button
-          type="button"
-          className="tile__open"
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpen(item, index);
-          }}
-        >
-          打开
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M7 17 17 7" />
-            <path d="M8 7h9v9" />
-          </svg>
-        </button>
+        </>
       ) : null}
 
       {infoMounted ? (
         <div
           className={'tile__info' + (summary ? '' : ' tile__info--leave')}
           onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
         >
           <div className="tile__info-bar">
             <button
@@ -462,7 +557,13 @@ export const WallCard = memo(function WallCard({
               className="icon-btn"
               onClick={() => {
                 onCloseSummary?.();
-                onOpen(item, index);
+                onOpen(
+                  item,
+                  index,
+                  undefined,
+                  (imgRef.current?.currentSrc || sources[tierIndex]) ?? sources[0],
+                  tileKey,
+                );
               }}
               title="打开详情"
               aria-label="打开详情"
@@ -475,7 +576,10 @@ export const WallCard = memo(function WallCard({
             <button
               type="button"
               className="icon-btn"
-              onClick={() => onCloseSummary?.()}
+              onClick={(event) => {
+                onCloseSummary?.();
+                event.currentTarget.closest<HTMLElement>('.tile')?.focus({ preventScroll: true });
+              }}
               title="关闭（Esc 或点别处）"
               aria-label="关闭概要"
             >
@@ -486,17 +590,35 @@ export const WallCard = memo(function WallCard({
             </button>
           </div>
           <div className="tile__info-body">
-            <strong className="tile__info-name">{displayTitle(item.n)}</strong>
+            <strong className="tile__info-name">{heroName}</strong>
             <span className="tile__info-meta">
               {formatSize(item.w, item.h)}
               {item.mtime ? ' · ' + formatDateTime(item.mtime).slice(0, 10) : ''}
               {' · ' + ratingLabel(item.rt)}
             </span>
             {summaryTags.length > 0 ? (
-              <span className="tile__info-tags">
-                {summaryTags.slice(0, 4).join(' · ')}
-                {summaryTags.length > 4 ? ' …' : ''}
-              </span>
+              <div className="tile__info-chips">
+                {summaryTags.slice(0, 4).map((tag) =>
+                  onTagClick ? (
+                    <button
+                      key={tag.raw}
+                      type="button"
+                      className="tile__info-chip"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onCloseSummary?.();
+                        onTagClick(tag.raw);
+                      }}
+                    >
+                      {tag.label}
+                    </button>
+                  ) : (
+                    <span key={tag.raw} className="tile__info-chip">
+                      {tag.label}
+                    </span>
+                  ),
+                )}
+              </div>
             ) : null}
           </div>
         </div>
@@ -505,4 +627,36 @@ export const WallCard = memo(function WallCard({
       <span className="tile__ring" aria-hidden="true" />
     </div>
   );
-});
+}, areWallCardPropsEqual);
+
+function areWallCardPropsEqual(prev: WallCardProps, next: WallCardProps): boolean {
+  const a = prev.rect;
+  const b = next.rect;
+  return (
+    prev.item === next.item &&
+    prev.index === next.index &&
+    prev.tileKey === next.tileKey &&
+    prev.paths === next.paths &&
+    a.x === b.x &&
+    a.y === b.y &&
+    a.w === b.w &&
+    a.h === b.h &&
+    prev.displayScale === next.displayScale &&
+    prev.dense === next.dense &&
+    prev.spotlight === next.spotlight &&
+    prev.pressed === next.pressed &&
+    prev.current === next.current &&
+    prev.enter === next.enter &&
+    prev.enterDelay === next.enterDelay &&
+    prev.tagCounts === next.tagCounts &&
+    prev.excludeTag === next.excludeTag &&
+    prev.tabIndex === next.tabIndex &&
+    prev.onFocusIndex === next.onFocusIndex &&
+    prev.summary === next.summary &&
+    prev.onCloseSummary === next.onCloseSummary &&
+    prev.onTagClick === next.onTagClick &&
+    prev.onOpen === next.onOpen &&
+    prev.onSummary === next.onSummary &&
+    prev.onSpotlight === next.onSpotlight
+  );
+}

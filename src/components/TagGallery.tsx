@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { tierUrl } from '../lib/assetUrl';
 import { displayTag, formatCount } from '../lib/format';
 import type { TierPaths } from '../source/types';
@@ -10,6 +10,8 @@ export interface TagEntry {
   categoryKey: string;
   count: number;
   coverId?: string;
+  /** 最多 3 张代表封面，悬停时平滑轮播窥视。 */
+  coverIds?: string[];
 }
 
 export interface TagGalleryProps {
@@ -25,15 +27,17 @@ interface Section {
   entries: TagEntry[];
 }
 
-/** §2.2：类别顺序固定 通用 → 角色 → 作品 → 画师，其余（手动/元信息/分级）殿后。 */
+type TagSort = 'count' | 'name';
+
 const CATEGORY_ORDER = ['general', 'character', 'copyright', 'artist', 'manual', 'style', 'meta', 'rating'];
+const PAGE_BATCH = 72;
 
 function categoryRank(key: string): number {
   const index = CATEGORY_ORDER.indexOf(key);
   return index < 0 ? CATEGORY_ORDER.length : index;
 }
 
-function groupByCategory(entries: TagEntry[]): Section[] {
+function groupByCategory(entries: TagEntry[], sortMode: TagSort): Section[] {
   const map = new Map<string, Section>();
   for (const entry of entries) {
     const key = entry.categoryKey || 'other';
@@ -43,11 +47,12 @@ function groupByCategory(entries: TagEntry[]): Section[] {
   }
   const sections = [...map.values()];
   for (const section of sections) {
-    section.entries.sort(
-      (left, right) => right.count - left.count || left.name.localeCompare(right.name, 'zh-Hans-CN'),
+    section.entries.sort((left, right) =>
+      sortMode === 'name'
+        ? left.name.localeCompare(right.name, 'zh-Hans-CN')
+        : right.count - left.count || left.name.localeCompare(right.name, 'zh-Hans-CN'),
     );
   }
-  // 先按固定类别顺序排，未知类别按条目数兜底
   return sections.sort(
     (left, right) =>
       categoryRank(left.key) - categoryRank(right.key) || right.entries.length - left.entries.length,
@@ -111,41 +116,176 @@ function focusTagNeighbor(event: ReactKeyboardEvent<HTMLButtonElement>): boolean
   return true;
 }
 
+interface CoverCardProps {
+  id: string;
+  label: string;
+  count: number;
+  coverId?: string;
+  coverIds?: string[];
+  paths: TierPaths;
+  animate: boolean;
+  delayMs: number;
+  tabIndex: number;
+  onFocus: () => void;
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
+  onClick: () => void;
+}
+
+export function CoverCard({
+  id,
+  label,
+  count,
+  coverId,
+  coverIds,
+  paths,
+  animate,
+  delayMs,
+  tabIndex,
+  onFocus,
+  onKeyDown,
+  onClick,
+}: CoverCardProps) {
+  const pool = useMemo(() => {
+    const list = coverIds && coverIds.length > 0 ? coverIds : coverId ? [coverId] : [];
+    return list.slice(0, 3);
+  }, [coverId, coverIds]);
+  const [peekIndex, setPeekIndex] = useState(0);
+  const [hovering, setHovering] = useState(false);
+
+  useEffect(() => {
+    if (!hovering || pool.length <= 1) {
+      setPeekIndex(0);
+      return;
+    }
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const timer = window.setInterval(() => {
+      setPeekIndex((idx) => (idx + 1) % pool.length);
+    }, 1150);
+    return () => window.clearInterval(timer);
+  }, [hovering, pool.length]);
+
+  const activeCover = pool[peekIndex] ?? pool[0];
+
+  return (
+    <button
+      type="button"
+      className={'tagcard' + (animate ? ' tagcard--enter' : '')}
+      style={animate ? { animationDelay: delayMs + 'ms' } : undefined}
+      data-tag={id}
+      onClick={onClick}
+      onFocus={onFocus}
+      onKeyDown={onKeyDown}
+      onMouseEnter={() => setHovering(true)}
+      onMouseLeave={() => setHovering(false)}
+      tabIndex={tabIndex}
+      title={label + ' · ' + formatCount(count) + ' 张'}
+    >
+      {activeCover ? (
+        <img
+          className="tagcard__img"
+          src={tierUrl(paths, 't256', activeCover)}
+          alt={label}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+        />
+      ) : (
+        <span className="tagcard__blank" aria-hidden="true" />
+      )}
+      {pool.length > 1 ? (
+        <span className="tagcard__pips" aria-hidden="true">
+          {pool.map((cid, idx) => (
+            <i key={cid} className={idx === peekIndex ? 'is-on' : undefined} />
+          ))}
+        </span>
+      ) : null}
+      <span className="tagcard__shade" aria-hidden="true" />
+      <span className="tagcard__body">
+        <span className="tagcard__name">{label}</span>
+        <span className="tagcard__meta">{formatCount(count)} 张</span>
+      </span>
+    </button>
+  );
+}
+
 /**
- * 第一层：标签总览。排版即界面——按类别分段，每段一条发丝线；
- * 每个标签用超大名字压在固定封面上，点进去才是这个标签的全部图片（第二层）。
+ * 第一层：标签总览。支持真分类筛选、按数量/字母排序、渐进分批挂载与多图悬停窥视。
  */
 export function TagGallery({ entries, paths, loading, onOpenTag }: TagGalleryProps) {
   const [query, setQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [sortMode, setSortMode] = useState<TagSort>('count');
   const [activeName, setActiveName] = useState<string | null>(null);
+  const [limit, setLimit] = useState(PAGE_BATCH);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
   const normalizedQuery = query.trim().toLowerCase();
-  const allSections = useMemo(() => groupByCategory(entries), [entries]);
+  const allSections = useMemo(() => groupByCategory(entries, sortMode), [entries, sortMode]);
+
   const sections = useMemo(() => {
-    if (!normalizedQuery) return allSections;
-    const filtered = entries.filter((entry) => {
-      const label = displayTag(entry.name).toLowerCase();
-      return (
-        label.includes(normalizedQuery) ||
-        entry.name.toLowerCase().includes(normalizedQuery) ||
-        entry.category.toLowerCase().includes(normalizedQuery) ||
-        entry.categoryKey.toLowerCase().includes(normalizedQuery)
-      );
-    });
-    return groupByCategory(filtered);
-  }, [allSections, entries, normalizedQuery]);
-  const filteredCount = sections.reduce((sum, section) => sum + section.entries.length, 0);
-  const flatNames = useMemo(
-    () => sections.flatMap((section) => section.entries.map((entry) => entry.name)),
+    let source = entries;
+    if (activeCategory !== 'all') {
+      source = source.filter((entry) => (entry.categoryKey || 'other') === activeCategory);
+    }
+    if (normalizedQuery) {
+      source = source.filter((entry) => {
+        const label = displayTag(entry.name).toLowerCase();
+        return (
+          label.includes(normalizedQuery) ||
+          entry.name.toLowerCase().includes(normalizedQuery) ||
+          entry.category.toLowerCase().includes(normalizedQuery) ||
+          entry.categoryKey.toLowerCase().includes(normalizedQuery)
+        );
+      });
+    }
+    return groupByCategory(source, sortMode);
+  }, [entries, activeCategory, normalizedQuery, sortMode]);
+
+  const filteredCount = useMemo(
+    () => sections.reduce((sum, section) => sum + section.entries.length, 0),
     [sections],
   );
-  const rovingName = activeName && flatNames.includes(activeName) ? activeName : flatNames[0] ?? null;
 
-  const jumpToSection = (key: string) => {
-    const node = document.getElementById('tags-group-' + key);
-    if (!node) return;
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    node.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-  };
+  // 切换筛选条件时回到首屏批次数，保证瞬间响应。
+  useEffect(() => {
+    setLimit(PAGE_BATCH);
+  }, [activeCategory, normalizedQuery, sortMode]);
+
+  // 视口渐进加载剩余标签卡，避免 2,000+ DOM 一次全量挂载。
+  useEffect(() => {
+    if (limit >= filteredCount) return;
+    const node = sentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (hits) => {
+        if (hits.some((entry) => entry.isIntersecting)) {
+          setLimit((cur) => Math.min(filteredCount, cur + PAGE_BATCH));
+        }
+      },
+      { rootMargin: '600px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [limit, filteredCount]);
+
+  // 将各段按全局预算 limit 切片渲染
+  const visibleSections = useMemo(() => {
+    let remaining = limit;
+    const out: Section[] = [];
+    for (const section of sections) {
+      if (remaining <= 0) break;
+      const sliced = section.entries.slice(0, remaining);
+      remaining -= sliced.length;
+      out.push({ ...section, entries: sliced });
+    }
+    return out;
+  }, [sections, limit]);
+
+  const flatNames = useMemo(
+    () => visibleSections.flatMap((section) => section.entries.map((entry) => entry.name)),
+    [visibleSections],
+  );
+  const rovingName = activeName && flatNames.includes(activeName) ? activeName : flatNames[0] ?? null;
 
   return (
     <section className={loading ? 'tags tags--loading' : 'tags'} aria-busy={loading || undefined}>
@@ -168,24 +308,61 @@ export function TagGallery({ entries, paths, loading, onOpenTag }: TagGalleryPro
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
+        <div className="tags__sort" role="group" aria-label="标签排序">
+          <button
+            type="button"
+            className={'tags__sort-btn' + (sortMode === 'count' ? ' is-on' : '')}
+            onClick={() => setSortMode('count')}
+          >
+            按张数
+          </button>
+          <button
+            type="button"
+            className={'tags__sort-btn' + (sortMode === 'name' ? ' is-on' : '')}
+            onClick={() => setSortMode('name')}
+          >
+            按名称
+          </button>
+        </div>
         <p className="tags__filter-count" aria-live="polite">
-          {normalizedQuery
+          {normalizedQuery || activeCategory !== 'all'
             ? `匹配 ${formatCount(filteredCount)} 个`
             : `共 ${formatCount(entries.length)} 个`}
         </p>
-        {normalizedQuery ? (
-          <button type="button" className="ghost tags__clear" onClick={() => setQuery('')}>
-            清除
+        {normalizedQuery || activeCategory !== 'all' ? (
+          <button
+            type="button"
+            className="ghost tags__clear"
+            onClick={() => {
+              setQuery('');
+              setActiveCategory('all');
+            }}
+          >
+            重置
           </button>
         ) : null}
-        {!normalizedQuery && allSections.length > 1 ? (
-          <div className="tags__anchors" role="group" aria-label="标签类别">
+        {allSections.length > 1 ? (
+          <div className="tags__anchors" role="tablist" aria-label="标签类别筛选">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === 'all'}
+              className={'tags__anchor' + (activeCategory === 'all' ? ' is-on' : '')}
+              onClick={() => setActiveCategory('all')}
+            >
+              全部
+              <span>{formatCount(entries.length)}</span>
+            </button>
             {allSections.map((section) => (
               <button
                 key={section.key}
                 type="button"
-                className="tags__anchor"
-                onClick={() => jumpToSection(section.key)}
+                role="tab"
+                aria-selected={activeCategory === section.key}
+                className={'tags__anchor' + (activeCategory === section.key ? ' is-on' : '')}
+                onClick={() =>
+                  setActiveCategory((cur) => (cur === section.key ? 'all' : section.key))
+                }
               >
                 {section.label}
                 <span>{formatCount(section.entries.length)}</span>
@@ -195,7 +372,7 @@ export function TagGallery({ entries, paths, loading, onOpenTag }: TagGalleryPro
         ) : null}
       </div>
 
-      {sections.map((section, sectionIndex) => {
+      {visibleSections.map((section, sectionIndex) => {
         const headingId = 'tags-group-' + section.key;
         return (
           <section className="tags__group" key={section.key} aria-labelledby={headingId}>
@@ -204,42 +381,32 @@ export function TagGallery({ entries, paths, loading, onOpenTag }: TagGalleryPro
                 {section.label}
               </h2>
               <span className="tags__group-rule" aria-hidden="true" />
-              <span className="tags__group-count">{formatCount(section.entries.length)} 个</span>
+              <span className="tags__group-count">
+                {formatCount(
+                  sections.find((s) => s.key === section.key)?.entries.length ?? section.entries.length,
+                )}{' '}
+                个
+              </span>
             </div>
             <div className="tags__grid">
               {section.entries.map((entry, index) => {
-                const animate = entries.length <= 300 || (sectionIndex === 0 && index < 60);
+                const animate = sectionIndex === 0 && index < 36;
                 return (
-                  <button
+                  <CoverCard
                     key={entry.name}
-                    type="button"
-                    className={'tagcard' + (animate ? ' tagcard--enter' : '')}
-                    style={animate ? { animationDelay: Math.min(320, index * 24) + 'ms' } : undefined}
-                    data-tag={entry.name}
-                    onClick={() => onOpenTag(entry.name)}
+                    id={entry.name}
+                    label={displayTag(entry.name)}
+                    count={entry.count}
+                    coverId={entry.coverId}
+                    coverIds={entry.coverIds}
+                    paths={paths}
+                    animate={animate}
+                    delayMs={Math.min(280, index * 18)}
+                    tabIndex={entry.name === rovingName ? 0 : -1}
                     onFocus={() => setActiveName(entry.name)}
                     onKeyDown={focusTagNeighbor}
-                    tabIndex={entry.name === rovingName ? 0 : -1}
-                    title={displayTag(entry.name) + ' · ' + formatCount(entry.count) + ' 张'}
-                  >
-                    {entry.coverId ? (
-                      <img
-                        className="tagcard__img"
-                        src={tierUrl(paths, 't256', entry.coverId)}
-                        alt={displayTag(entry.name)}
-                        loading="lazy"
-                        decoding="async"
-                        draggable={false}
-                      />
-                    ) : (
-                      <span className="tagcard__blank" aria-hidden="true" />
-                    )}
-                    <span className="tagcard__shade" aria-hidden="true" />
-                    <span className="tagcard__body">
-                      <span className="tagcard__name">{displayTag(entry.name)}</span>
-                      <span className="tagcard__meta">{formatCount(entry.count)} 张</span>
-                    </span>
-                  </button>
+                    onClick={() => onOpenTag(entry.name)}
+                  />
                 );
               })}
             </div>
@@ -247,11 +414,30 @@ export function TagGallery({ entries, paths, loading, onOpenTag }: TagGalleryPro
         );
       })}
 
+      {limit < filteredCount ? (
+        <div className="tags__more" ref={sentinelRef}>
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => setLimit((cur) => Math.min(filteredCount, cur + PAGE_BATCH))}
+          >
+            加载更多（已显示 {formatCount(limit)} / {formatCount(filteredCount)}）
+          </button>
+        </div>
+      ) : null}
+
       {!loading && entries.length > 0 && sections.length === 0 ? (
         <div className="tags__empty">
           没有匹配的标签。
           <div className="tags__empty-actions">
-            <button type="button" className="ghost" onClick={() => setQuery('')}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                setQuery('');
+                setActiveCategory('all');
+              }}
+            >
               清除筛选
             </button>
           </div>

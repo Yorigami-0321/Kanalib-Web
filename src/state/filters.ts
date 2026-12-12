@@ -29,7 +29,16 @@ export function filterSignature(filters: FilterState): string {
   return filters.query.trim().toLowerCase();
 }
 
-export type SearchField = 'any' | 'name' | 'tag' | 'group' | 'rating';
+export type SearchField =
+  | 'any'
+  | 'name'
+  | 'tag'
+  | 'group'
+  | 'rating'
+  | 'ori'
+  | 'star'
+  | 'fav'
+  | 'min';
 
 export interface SearchTerm {
   /** 已折叠（小写、下划线转空格）的检索词。 */
@@ -52,7 +61,65 @@ const FIELD_ALIASES: Record<string, SearchField> = {
   rating: 'rating',
   r: 'rating',
   '分级': 'rating',
+  ori: 'ori',
+  orientation: 'ori',
+  '画幅': 'ori',
+  '方向': 'ori',
+  star: 'star',
+  stars: 'star',
+  '星级': 'star',
+  fav: 'fav',
+  favorite: 'fav',
+  '收藏': 'fav',
+  min: 'min',
+  res: 'min',
+  '分辨率': 'min',
 };
+
+const VISUAL_FIELDS = new Set<SearchField>(['ori', 'star', 'fav', 'min']);
+
+/** 是否包含需要读取像素/星级/收藏字段的视觉过滤词（静态搜索索引不含这些字段）。 */
+export function hasVisualFilter(query: string): boolean {
+  return parseQuery(query).some((term) => VISUAL_FIELDS.has(term.field));
+}
+
+function matchesOrientation(item: WallItem, value: string): boolean {
+  if (item.w <= 0 || item.h <= 0) return false;
+  const ratio = item.w / item.h;
+  if (value === 'land' || value === 'landscape' || value === 'wide' || value === '横' || value === '横图') {
+    return ratio >= 1.15;
+  }
+  if (value === 'port' || value === 'portrait' || value === 'tall' || value === '竖' || value === '竖图') {
+    return ratio <= 1 / 1.15;
+  }
+  if (value === 'sq' || value === 'square' || value === '方' || value === '方图') {
+    return ratio > 1 / 1.15 && ratio < 1.15;
+  }
+  return false;
+}
+
+function matchesStar(item: WallItem, value: string): boolean {
+  const plus = value.endsWith('+');
+  const num = Number.parseInt(plus ? value.slice(0, -1) : value, 10);
+  if (!Number.isFinite(num)) return false;
+  return plus ? item.st >= num : item.st === num;
+}
+
+function matchesFav(item: WallItem, value: string): boolean {
+  if (value === '1' || value === 'true' || value === 'yes' || value === '是') return item.fav;
+  if (value === '0' || value === 'false' || value === 'no' || value === '否') return !item.fav;
+  return false;
+}
+
+function matchesMinRes(item: WallItem, value: string): boolean {
+  const longest = Math.max(item.w, item.h);
+  if (value === 'hd') return longest >= 1280;
+  if (value === '2k' || value === 'fhd') return longest >= 1920;
+  if (value === '4k' || value === 'uhd') return longest >= 3840;
+  const parsed = Number.parseInt(value.replace(/px$/i, ''), 10);
+  if (Number.isFinite(parsed) && parsed > 0) return longest >= parsed;
+  return false;
+}
 
 /**
  * 折叠成匹配用的形状：小写、`_` 转空格、压缩空白。
@@ -152,6 +219,7 @@ function matchesFields(
   rating: string,
   hay: string,
   terms: readonly SearchTerm[],
+  item?: WallItem,
 ): boolean {
   for (const term of terms) {
     let hit: boolean;
@@ -167,6 +235,18 @@ function matchesFields(
         break;
       case 'rating':
         hit = matchesTerm(term, rating) || matchesTerm(term, ratingText(rating));
+        break;
+      case 'ori':
+        hit = item ? matchesOrientation(item, term.value) : true;
+        break;
+      case 'star':
+        hit = item ? matchesStar(item, term.value) : true;
+        break;
+      case 'fav':
+        hit = item ? matchesFav(item, term.value) : true;
+        break;
+      case 'min':
+        hit = item ? matchesMinRes(item, term.value) : true;
         break;
       default:
         hit = matchesTerm(term, hay);
@@ -186,7 +266,7 @@ function matchesItem(
   const group = record ? record.group : fold(item.group ?? '');
   const rating = record ? record.rating : fold(item.rt);
   const hay = record ? record.hay : haystackOf(name, tags, group, rating);
-  return matchesFields(name, tags, group, rating, hay, terms);
+  return matchesFields(name, tags, group, rating, hay, terms, item);
 }
 
 /** 搜索索引行与 `filterItems` 使用同一套匹配语义。 */

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { paletteOf } from '../lib/accent';
 import { originalUrl, tierUrl } from '../lib/assetUrl';
 import {
   categoryLabel,
@@ -32,6 +33,8 @@ export interface InspectorProps {
   onClose: () => void;
   onBack?: () => void;
   onTagClick: (tag: string) => void;
+  onRatingClick?: (rating: string) => void;
+  onGroupClick?: (group: string) => void;
   onSimilar: (id: string) => void;
   /** 退出窗口：收起时先播 200ms 离场动画再卸载（Sidebar 驱动）。 */
   leaving?: boolean;
@@ -50,6 +53,8 @@ export function Inspector({
   onClose,
   onBack,
   onTagClick,
+  onRatingClick,
+  onGroupClick,
   onSimilar,
   leaving = false,
 }: InspectorProps) {
@@ -61,10 +66,35 @@ export function Inspector({
     }
   });
   const [copied, setCopied] = useState(false);
+  const [copiedTags, setCopiedTags] = useState(false);
+  const [copiedHex, setCopiedHex] = useState<string | null>(null);
+  // 色板与 item.id 绑定：切图时旧图的颜色不能在首帧冒充新图。
+  const [palette, setPalette] = useState<{ id: string; colors: string[] }>({ id: '', colors: [] });
   const copyTimer = useRef(0);
+  const tagsCopyTimer = useRef(0);
+  const hexCopyTimer = useRef(0);
   const shellRef = useRef<HTMLElement | null>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
-  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+  useEffect(
+    () => () => {
+      window.clearTimeout(copyTimer.current);
+      window.clearTimeout(tagsCopyTimer.current);
+      window.clearTimeout(hexCopyTimer.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    let alive = true;
+    const id = item.id;
+    setCopiedHex(null);
+    setPalette({ id, colors: [] });
+    void paletteOf(id, tierUrl(paths, 't256', id)).then((colors) => {
+      if (alive) setPalette({ id, colors });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [item.id, paths]);
   useEffect(() => {
     restoreFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     shellRef.current?.querySelector<HTMLElement>('.inspector__close')?.focus({ preventScroll: true });
@@ -80,6 +110,33 @@ export function Inspector({
       /* localStorage 不可用时只保留本次会话状态 */
     }
   }, [expanded]);
+
+  const copyHex = async (hex: string) => {
+    try {
+      await navigator.clipboard.writeText(hex.toUpperCase());
+      setCopiedHex(hex);
+      window.clearTimeout(hexCopyTimer.current);
+      hexCopyTimer.current = window.setTimeout(() => setCopiedHex(null), 1500);
+    } catch {
+      setCopiedHex(null);
+    }
+  };
+
+  const copyAllTags = async () => {
+    try {
+      const text = item.tags
+        .filter((tag) => tag[1] !== 'rating')
+        .map((tag) => tag[0])
+        .join(', ');
+      if (!text) return;
+      await navigator.clipboard.writeText(text);
+      setCopiedTags(true);
+      window.clearTimeout(tagsCopyTimer.current);
+      tagsCopyTimer.current = window.setTimeout(() => setCopiedTags(false), 1600);
+    } catch {
+      setCopiedTags(false);
+    }
+  };
 
   const copyLink = async () => {
     try {
@@ -156,6 +213,10 @@ export function Inspector({
     ? primaryGroups
     : collapsedGroups;
 
+  // 色板只在 id 匹配时展示，避免切图首帧闪出上一张的颜色。
+  const paletteColors = palette.id === item.id ? palette.colors : [];
+  const activeCopiedHex = palette.id === item.id ? copiedHex : null;
+
   return (
     <>
       {/* 覆盖遮罩：盖住图面，点一下就收起抽屉。抽屉本身浮在遮罩之上。 */}
@@ -194,17 +255,78 @@ export function Inspector({
           <dt>日期</dt>
           <dd>{formatDateTime(item.mtime)}</dd>
           <dt>分级</dt>
-          <dd>{ratingLabel(item.rt)}</dd>
+          <dd>
+            {onRatingClick && item.rt ? (
+              <button
+                type="button"
+                className="inspector__meta-link"
+                onClick={() => onRatingClick(item.rt)}
+              >
+                {ratingLabel(item.rt)}
+              </button>
+            ) : (
+              ratingLabel(item.rt)
+            )}
+          </dd>
           <dt>星级</dt>
           <dd>{formatStars(item.st)}</dd>
           <dt>分组</dt>
-          <dd>{displayGroup(item.group ?? '')}</dd>
+          <dd>
+            {onGroupClick && item.group ? (
+              <button
+                type="button"
+                className="inspector__meta-link"
+                onClick={() => onGroupClick(item.group!)}
+              >
+                {displayGroup(item.group)}
+              </button>
+            ) : (
+              displayGroup(item.group ?? '')
+            )}
+          </dd>
           <dt>标签</dt>
           <dd>{formatCount(totalTags)} 个</dd>
         </dl>
 
+        {paletteColors.length > 0 ? (
+          <section className="inspector__section" aria-labelledby="inspector-palette">
+            <div className="inspector__section-head">
+              <h3 id="inspector-palette">色调构成</h3>
+              <span className="inspector__palette-hint">
+                {activeCopiedHex ? `已复制 ${activeCopiedHex.toUpperCase()}` : '点击色块复制'}
+              </span>
+            </div>
+            <div className="inspector__palette" role="group" aria-label="作品代表色板">
+              {paletteColors.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  className={'inspector__swatch' + (activeCopiedHex === hex ? ' is-copied' : '')}
+                  style={{ backgroundColor: hex }}
+                  title={`复制色值 ${hex.toUpperCase()}`}
+                  aria-label={`复制色值 ${hex.toUpperCase()}`}
+                  onClick={() => void copyHex(hex)}
+                >
+                  <span>{hex.toUpperCase()}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         <section className="inspector__section" aria-labelledby="inspector-tags">
-          <h3 id="inspector-tags">标签</h3>
+          <div className="inspector__section-head">
+            <h3 id="inspector-tags">标签</h3>
+            {totalTags > 0 ? (
+              <button
+                type="button"
+                className="inspector__copy-tags"
+                onClick={() => void copyAllTags()}
+              >
+                {copiedTags ? '✓ 已复制' : '复制标签'}
+              </button>
+            ) : null}
+          </div>
           {visibleGroups.length > 0 ? (
             <div className="inspector__tags">
               {visibleGroups.map((group) => (
@@ -216,21 +338,38 @@ export function Inspector({
                         key={tag.name + '|' + group.category}
                         type="button"
                         className="inspector__chip"
-                        title={categoryLabel(group.category)}
+                        title={
+                          tag.score > 0
+                            ? `${categoryLabel(group.category)} · 置信度 ${Math.round(tag.score * 100)}%`
+                            : categoryLabel(group.category)
+                        }
                         onClick={() => onTagClick(tag.name)}
                       >
                         {displayTag(tag.name)}
+                        {tag.score > 0 ? (
+                          <span
+                            className="inspector__chip-bar"
+                            style={{ transform: `scaleX(${Math.min(1, Math.max(0.1, tag.score))})` }}
+                            aria-hidden="true"
+                          />
+                        ) : null}
                       </button>
                     ))}
                     {!expanded && (group.hidden ?? 0) > 0 ? (
-                      <span className="inspector__chip inspector__chip--more" aria-hidden="true">
+                      <button
+                        type="button"
+                        className="inspector__chip inspector__chip--more"
+                        style={{ cursor: 'pointer' }}
+                        aria-label={`展开其余 ${group.hidden ?? 0} 个标签`}
+                        onClick={() => setExpanded(true)}
+                      >
                         +{group.hidden ?? 0}
-                      </span>
+                      </button>
                     ) : null}
                   </div>
                 </div>
               ))}
-              {primaryTotal > COLLAPSED_TAGS ? (
+              {collapsedGroups.some((group) => (group.hidden ?? 0) > 0) || primaryTotal > COLLAPSED_TAGS ? (
                 <button type="button" className="inspector__toggle" onClick={() => setExpanded((value) => !value)}>
                   {expanded ? '收起标签' : `展开 ${primaryTotal} 个标签`}
                 </button>

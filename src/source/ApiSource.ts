@@ -87,6 +87,8 @@ export class ApiSource implements WallSource {
   private next: string | null = null;
   /** 还没拉过第一页：此时没有游标，`hasMore()` 也必须为 true。 */
   private first = true;
+  /** 连续没有新增条目的页数：用于阻止服务端返回新游标但全重复/空页时的无限翻页。 */
+  private emptyPages = 0;
   private inflight: Promise<WallItem[]> | null = null;
   private generation = 0;
   private query: WallQuery = {};
@@ -126,10 +128,13 @@ export class ApiSource implements WallSource {
     this.query = { ...query };
     this.generation += 1;
     this.inflight = null;
+    // query 变了，旧 index 的计数/facets 不再可信；init 失败时 retry 必须重拉。
+    this._index = null;
     this._items = [];
     this.byId.clear();
     this.next = null;
     this.first = true;
+    this.emptyPages = 0;
     this.skipped = 0;
     this.shardsLoaded = 0;
   }
@@ -213,6 +218,7 @@ export class ApiSource implements WallSource {
     this.next = null;
     this.first = true;
     this.inflight = null;
+    this.emptyPages = 0;
     this.skipped = 0;
     this.shardsLoaded = 0;
     return index;
@@ -273,7 +279,7 @@ export class ApiSource implements WallSource {
     const params = queryParams(this.query);
     params.set('limit', String(API_PAGE_SIZE));
     if (cursor) params.set('cursor', cursor);
-    const payload = await this.fetchJson(apiUrl(`items?${params.toString()}`));
+    const payload = await this.fetchJson(apiUrl('items?' + params.toString()));
     // 请求期间重新 init/setQuery：这份结果属于上一代数据，直接丢弃。
     if (generation !== this.generation) return [];
     if (!isRecord(payload)) throw new DataError('items 响应不是对象');
@@ -292,8 +298,22 @@ export class ApiSource implements WallSource {
     }
     this._items = this._items.concat(appended);
     this.first = false;
-    this.next = typeof payload.next === 'string' && payload.next.length > 0 ? payload.next : null;
+    const next = typeof payload.next === 'string' && payload.next.length > 0 ? payload.next : null;
+    // 游标没前进（服务端把同一个 cursor 原样返回）会让 hasMore() 永远为 true。
+    // 立刻终止这一代翻页并报错，而不是无限请求同一个 cursor。
+    if (cursor !== null && next === cursor) {
+      this.next = null;
+      throw new DataError('ApiSource: 游标未前进（next === cursor）');
+    }
+    this.next = next;
     this.shardsLoaded += 1;
+    // 连续空页/全重复页保护：服务端可能不断给新 cursor 却没有任何新条目。
+    if (appended.length === 0) {
+      this.emptyPages += 1;
+      if (this.emptyPages >= 3) this.next = null;
+    } else {
+      this.emptyPages = 0;
+    }
     return appended;
   }
 
@@ -307,7 +327,7 @@ export class ApiSource implements WallSource {
     }
     if (allowMissing && response.status === 404) return undefined;
     if (!response.ok) {
-      throw new DataError(`${url} 返回 HTTP ${response.status}`);
+      throw new DataError(url + ' 返回 HTTP ' + response.status, undefined, response.status);
     }
     try {
       return await response.json();

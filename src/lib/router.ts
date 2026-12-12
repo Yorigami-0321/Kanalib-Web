@@ -14,7 +14,7 @@ export type Route =
   | { view: 'notfound' };
 
 /** 浏览状态里跟排序有关的取值；与 Sidebar 的 SortMode 是同一组字面量。 */
-export type SortParam = 'random' | 'time' | 'name' | 'stars';
+export type SortParam = 'random' | 'time' | 'name' | 'stars' | 'resolution' | 'aspect';
 
 /** 写进 hash query 的浏览状态：刷新、复制链接、前进后退都要原样恢复。 */
 export interface UiParams {
@@ -30,7 +30,8 @@ export interface UiParams {
   seed?: number;
 }
 
-const SORTS: readonly SortParam[] = ['random', 'time', 'name', 'stars'];
+const SORTS: readonly SortParam[] = ['random', 'time', 'name', 'stars', 'resolution', 'aspect'];
+const RATINGS = new Set(['G', 'S', 'Q', 'E']);
 
 function safeDecode(value: string): string {
   try {
@@ -65,7 +66,7 @@ export function parseUiParams(hash: string): UiParams {
   const sortRaw = params.get('sort');
   const sort = SORTS.includes(sortRaw as SortParam) ? (sortRaw as SortParam) : 'random';
   return {
-    q: params.get('q') ?? '',
+    q: (params.get('q') ?? '').trim(),
     sort,
     mono: flag(params.get('mono')),
     matte: flag(params.get('matte')),
@@ -75,7 +76,8 @@ export function parseUiParams(hash: string): UiParams {
 
 function uiQuery(ui: UiParams): string {
   const params = new URLSearchParams();
-  if (ui.q.trim().length > 0) params.set('q', ui.q);
+  const q = ui.q.trim();
+  if (q.length > 0) params.set('q', q);
   if (ui.sort !== 'random') params.set('sort', ui.sort);
   if (ui.mono) params.set('mono', '1');
   if (ui.matte) params.set('matte', '1');
@@ -104,13 +106,18 @@ export function parseRoute(hash: string): Route {
   const clean = splitHash(hash).path;
   if (clean === '' || clean === '/') return { view: 'wall' };
   // 详情地址以 #/d/<id> 为准；#/a/<id> 是 v3 早期的写法，保留为兼容别名。
-  const detail = /^\/d\/([^/?#]+)/.exec(clean) ?? /^\/a\/([^/?#]+)/.exec(clean);
+  // 所有参数路由都锚定结尾：/d/id/extra 这类多余路径段归入 notfound。
+  const detail = /^\/d\/([^/?#]+)\/?$/.exec(clean) ?? /^\/a\/([^/?#]+)\/?$/.exec(clean);
   if (detail) return { view: 'detail', id: safeDecode(detail[1]) };
-  const tagWall = /^\/t\/([^/?#]+)/.exec(clean);
+  const tagWall = /^\/t\/([^/?#]+)\/?$/.exec(clean);
   if (tagWall) return { view: 'tag', tag: safeDecode(tagWall[1]) };
-  const ratingWall = /^\/r\/([^/?#]+)/.exec(clean);
-  if (ratingWall) return { view: 'rating', rating: safeDecode(ratingWall[1]) };
-  const groupWall = /^\/g\/([^/?#]+)/.exec(clean);
+  const ratingWall = /^\/r\/([^/?#]+)\/?$/.exec(clean);
+  if (ratingWall) {
+    const rating = safeDecode(ratingWall[1]).toUpperCase();
+    if (RATINGS.has(rating)) return { view: 'rating', rating };
+    return { view: 'notfound' };
+  }
+  const groupWall = /^\/g\/([^/?#]+)\/?$/.exec(clean);
   if (groupWall) return { view: 'group', group: safeDecode(groupWall[1]) };
   if (/^\/tags\/?$/.test(clean)) return { view: 'tags' };
   if (/^\/favs\/?$/.test(clean)) return { view: 'favs' };

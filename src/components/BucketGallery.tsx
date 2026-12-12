@@ -1,7 +1,7 @@
-import type { ReactNode } from 'react';
-import { tierUrl } from '../lib/assetUrl';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { formatCount } from '../lib/format';
 import type { TierPaths } from '../source/types';
+import { CoverCard } from './TagGallery';
 import './taggallery.css';
 
 export interface BucketEntry {
@@ -9,6 +9,7 @@ export interface BucketEntry {
   label: string;
   count: number;
   coverId?: string;
+  coverIds?: string[];
   href: string;
 }
 
@@ -25,8 +26,8 @@ export interface BucketGalleryProps {
 }
 
 /**
- * 收藏 / 分级 / 分组的第一层：与标签总览同一套排版（大名字压在封面上），
- * 点进第二层才是这一类别的全部图片（Q8）。
+ * 收藏 / 分级 / 分组的第一层：与标签总览同一套排版（大名字压在封面上 + 多封面悬停窥视），
+ * 超过 12 项时提供轻量即时过滤。
  */
 export function BucketGallery({
   title,
@@ -38,6 +39,21 @@ export function BucketGallery({
   emptyAction,
   onOpen,
 }: BucketGalleryProps) {
+  const [query, setQuery] = useState('');
+  // 跨视图时不能继承上一个桶的筛选词（App 侧还会用 key 兜底）。
+  useEffect(() => {
+    setQuery('');
+  }, [title]);
+  const term = query.trim().toLowerCase();
+  // 只要有筛选词就保留搜索/清除入口，即使当前只剩 ≤12 项，用户也不会被困在空过滤态。
+  const showTools = entries.length > 12 || term.length > 0;
+  const visibleEntries = useMemo(() => {
+    if (!term) return entries;
+    return entries.filter(
+      (entry) => entry.label.toLowerCase().includes(term) || entry.key.toLowerCase().includes(term),
+    );
+  }, [entries, term]);
+
   return (
     <section className={loading ? 'tags buckets tags--loading' : 'tags buckets'} aria-busy={loading || undefined}>
       <header className="tags__head">
@@ -47,43 +63,66 @@ export function BucketGallery({
         </p>
       </header>
 
-      {entries.length > 0 ? (
-        <div className="tags__grid">
-          {entries.map((entry, index) => (
-            <button
-              key={entry.key}
-              type="button"
-              className="tagcard tagcard--enter"
-              style={{ animationDelay: Math.min(320, index * 24) + 'ms' }}
-              onClick={() => onOpen(entry.href)}
-              title={entry.label + ' · ' + formatCount(entry.count) + ' 张'}
-            >
-              {entry.coverId ? (
-                <img
-                  className="tagcard__img"
-                  src={tierUrl(paths, 't256', entry.coverId)}
-                  alt={entry.label}
-                  loading="lazy"
-                  decoding="async"
-                  draggable={false}
-                />
-              ) : (
-                <span className="tagcard__blank" aria-hidden="true" />
-              )}
-              <span className="tagcard__shade" aria-hidden="true" />
-              <span className="tagcard__body">
-                <span className="tagcard__name">{entry.label}</span>
-                <span className="tagcard__meta">{formatCount(entry.count)} 张</span>
-              </span>
+      {showTools ? (
+        <div className="tags__tools">
+          <label className="tags__search">
+            <span className="sr-only">筛选{title}</span>
+            <input
+              type="search"
+              value={query}
+              placeholder={`筛选${title}…`}
+              aria-label={`筛选${title}`}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          <p className="tags__filter-count" aria-live="polite">
+            {term ? `匹配 ${formatCount(visibleEntries.length)} 项` : `共 ${formatCount(entries.length)} 项`}
+          </p>
+          {term ? (
+            <button type="button" className="ghost tags__clear" onClick={() => setQuery('')}>
+              清除
             </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {loading ? (
+        <p className="tags__empty" role="status">
+          正在整理整个库…
+        </p>
+      ) : visibleEntries.length > 0 ? (
+        <div className="tags__grid">
+          {visibleEntries.map((entry, index) => (
+            <CoverCard
+              key={entry.key}
+              id={entry.key}
+              label={entry.label}
+              count={entry.count}
+              coverId={entry.coverId}
+              coverIds={entry.coverIds}
+              paths={paths}
+              animate={index < 36}
+              delayMs={Math.min(280, index * 18)}
+              tabIndex={0}
+              onFocus={() => undefined}
+              onClick={() => onOpen(entry.href)}
+            />
           ))}
         </div>
-      ) : !loading ? (
+      ) : (
         <>
-          <p className="tags__empty">{emptyText}</p>
-          {emptyAction ? <div className="tags__empty-actions">{emptyAction}</div> : null}
+          <p className="tags__empty">{term ? `没有匹配的${title}。` : emptyText}</p>
+          {term ? (
+            <div className="tags__empty-actions">
+              <button type="button" className="ghost" onClick={() => setQuery('')}>
+                清除筛选
+              </button>
+            </div>
+          ) : emptyAction ? (
+            <div className="tags__empty-actions">{emptyAction}</div>
+          ) : null}
         </>
-      ) : null}
+      )}
     </section>
   );
 }

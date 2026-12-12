@@ -1,22 +1,25 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatCount } from '../lib/format';
 import './sidebar.css';
+import { CommandPalette, type CommandAction } from './CommandPalette';
 import { Inspector, type InspectorProps } from './Inspector';
 import { EMPTY_FILTERS, type FilterState, type SearchIndexPhase } from '../state/filters';
-import type { WallItem } from '../source/types';
+import type { TagFacet, TierPaths, WallItem } from '../source/types';
 import { NARROW_BREAKPOINT } from '../lib/layout';
 
-export type SortMode = 'random' | 'time' | 'name' | 'stars';
+export type SortMode = 'random' | 'time' | 'name' | 'stars' | 'resolution' | 'aspect';
 
 type PanelId = 'search' | 'sort' | 'about';
 const RAIL_COLLAPSED_KEY = 'kanalib.rail.collapsed';
 const RECENT_SEARCH_KEY = 'kanalib.search.recent';
-const RECENT_SEARCH_LIMIT = 4;
+const RECENT_SEARCH_LIMIT = 5;
 const SORT_MODES: readonly [SortMode, string][] = [
   ['random', '随机（每次打开重排）'],
   ['time', '发布时间（新→旧）'],
-  ['name', '文件名'],
   ['stars', '星级（高→低）'],
+  ['resolution', '分辨率（高→低）'],
+  ['aspect', '画幅比例（横→竖）'],
+  ['name', '文件名'],
 ];
 
 function readRecentSearches(): string[] {
@@ -281,8 +284,18 @@ export interface SidebarProps {
   onFavs: () => void;
   onRatings: () => void;
   onGroups: () => void;
+  onReshuffle?: () => void;
+  /** 命令搜索台实时联想与缩略图预览数据源 */
+  paths: TierPaths;
+  previewItems: readonly WallItem[];
+  facetTags: readonly TagFacet[];
+  facetGroups: readonly string[];
+  onOpenTag: (tag: string) => void;
+  onOpenGroup: (group: string) => void;
+  onOpenDetail: (id: string) => void;
   filters: FilterState;
   onFilters: (next: FilterState) => void;
+  onSearchNavigate?: (query: string) => void;
   /** 搜索索引阶段：决定提示文案（未加载时退回文件名搜索）。 */
   searchPhase?: SearchIndexPhase;
   /** 打开搜索框即预取索引，别等第一个字符。 */
@@ -317,8 +330,17 @@ export function Sidebar({
   onFavs,
   onRatings,
   onGroups,
+  onReshuffle,
+  paths,
+  previewItems,
+  facetTags,
+  facetGroups,
+  onOpenTag,
+  onOpenGroup,
+  onOpenDetail,
   filters,
   onFilters,
+  onSearchNavigate,
   searchPhase,
   onSearchIntent,
   loaded,
@@ -337,6 +359,8 @@ export function Sidebar({
   onToggleMono,
 }: SidebarProps) {
   const [panel, setPanel] = useState<PanelId | null>(null);
+  const [panelTop, setPanelTop] = useState<number | null>(null);
+  const detailOpen = Boolean(detail);
   const [railCollapsed, setRailCollapsed] = useState(() => {
     try {
       return localStorage.getItem(RAIL_COLLAPSED_KEY) === 'true';
@@ -360,7 +384,8 @@ export function Sidebar({
       }
       return next;
     });
-  }, []);
+    onSearchNavigate?.(value);
+  }, [onSearchNavigate]);
   const panelRef = useRef<HTMLDivElement | null>(null);
   /** 打开面板的按钮：关闭后把焦点还回去（P2-2）。 */
   const panelTriggerRef = useRef<HTMLElement | null>(null);
@@ -394,7 +419,7 @@ export function Sidebar({
   const sortLabel = SORT_MODES.find(([mode]) => mode === sort)?.[1] ?? SORT_MODES[0][1];
 
   useEffect(() => {
-    if (!panel) return;
+    if (!panel || panel === 'search') return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (panelRef.current && target && panelRef.current.contains(target)) return;
@@ -420,7 +445,13 @@ export function Sidebar({
       if (current) suppressPanelFocusRef.current = true;
       return null;
     });
-  }, [view]);
+    setMoreOpen(false);
+    // 路由切换后清掉残留在旧导航按钮上的焦点环，避免视觉上像停在旧页签。
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest('.seam.rail')) {
+      active.blur();
+    }
+  }, [view, detailOpen]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('rail-is-collapsed', railCollapsed);
@@ -480,12 +511,76 @@ export function Sidebar({
     };
   }, [panel]);
 
+  const commandActions = useMemo<CommandAction[]>(() => {
+    const list: CommandAction[] = [];
+    if (canvas?.onRandom) {
+      list.push({
+        id: 'random-jump',
+        label: '随机漫游到远处',
+        hint: '在无限画布跳到新坐标',
+        shortcut: 'R',
+        onRun: canvas.onRandom,
+      });
+    }
+    if (onReshuffle) {
+      list.push({
+        id: 'reshuffle',
+        label: '重新洗牌画布顺序',
+        hint: '换一组随机种子重排',
+        onRun: onReshuffle,
+      });
+    }
+    if (canvas) {
+      list.push({
+        id: 'go-home',
+        label: canvas.homeTitle.replace(/（.*）/, ''),
+        shortcut: 'Home',
+        onRun: canvas.onHome,
+      });
+    }
+    list.push({
+      id: 'mono',
+      label: mono ? '恢复彩色画面' : '切换单色预览',
+      hint: '只去色图片，保留强调色',
+      shortcut: 'N',
+      onRun: onToggleMono,
+    });
+    if (filters.query.trim() || sort !== 'random') {
+      list.push({
+        id: 'clear',
+        label: '清除全部筛选与排序',
+        onRun: () => {
+          onFilters({ ...EMPTY_FILTERS });
+          onSort('random');
+        },
+      });
+    }
+    return list;
+  }, [
+    canvas,
+    onReshuffle,
+    mono,
+    onToggleMono,
+    filters.query,
+    sort,
+    onFilters,
+    onSort,
+  ]);
   const openPanel = (id: PanelId, trigger: HTMLElement | null = null) => {
     if (panel === id) {
       setPanel(null);
       return;
     }
+    if (id === 'search') onSearchIntent?.();
     panelTriggerRef.current = trigger;
+    if (trigger && window.innerWidth > 760) {
+      const box = trigger.getBoundingClientRect();
+      const approxHeight = id === 'about' ? 420 : id === 'sort' ? 280 : 320;
+      const top = Math.max(14, Math.min(box.top - 12, window.innerHeight - approxHeight - 16));
+      setPanelTop(Math.round(top));
+    } else {
+      setPanelTop(null);
+    }
     setPanel(id);
   };
 
@@ -538,7 +633,7 @@ export function Sidebar({
 
   useEffect(() => {
     setMoreOpen(false);
-  }, [view]);
+  }, [view, detailOpen]);
 
   return (
     <>
@@ -684,93 +779,101 @@ export function Sidebar({
             墙页给缩放/回到起点，详情页给返回/翻页——两组互斥，高度不叠加。 */}
         {canvas ? (
           <div className="seam__ops" role="group" aria-label="视图操作">
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomOut} title="缩小" aria-label="缩小">
-              {ICON_MINUS}
-            </button>
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomIn} title="放大" aria-label="放大">
-              {ICON_PLUS}
-            </button>
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomReset} title="缩放复位（100%）" aria-label="缩放复位（100%）">
-              {ICON_FIT}
-            </button>
-            <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onHome} title={canvas.homeTitle} aria-label={canvas.homeTitle} aria-keyshortcuts="Home">
-              {ICON_CROSSHAIR}
-            </button>
-            {canvas.onRandom ? (
-              <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onRandom} title="随机跳一处（R）" aria-label="随机跳一处" aria-keyshortcuts="R">
-                {ICON_DICE}
+            <div className="seam__ops-row seam__ops-row--3">
+              <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomOut} title="缩小（-）" aria-label="缩小">
+                {ICON_MINUS}
               </button>
-            ) : null}
+              <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomReset} title="缩放复位（100% / 0）" aria-label="缩放复位（100%）">
+                {ICON_FIT}
+              </button>
+              <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onZoomIn} title="放大（+）" aria-label="放大">
+                {ICON_PLUS}
+              </button>
+            </div>
+            <div className={'seam__ops-row ' + (canvas.onRandom ? 'seam__ops-row--2' : 'seam__ops-row--1')}>
+              <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onHome} title={canvas.homeTitle} aria-label={canvas.homeTitle} aria-keyshortcuts="Home">
+                {ICON_CROSSHAIR}
+              </button>
+              {canvas.onRandom ? (
+                <button type="button" className="seam__tab seam__tab--icon" onClick={canvas.onRandom} title="随机跳一处（R）" aria-label="随机跳一处" aria-keyshortcuts="R">
+                  {ICON_DICE}
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : null}
 
         {detail ? (
           <div className="seam__ops seam__ops--detail" role="group" aria-label="详情操作">
-            <button type="button" className="seam__tab seam__tab--icon" onClick={detail.onBack} title="返回（Esc）" aria-label="返回（Esc）">
-              {ICON_BACK}
-            </button>
-            <button
-              type="button"
-              className="seam__tab seam__tab--icon"
-              onClick={detail.onPrev}
-              disabled={!detail.hasPrev}
-              title="上一张（←）"
-              aria-label="上一张（←）"
-            >
-              {ICON_PREV}
-            </button>
-            <button
-              type="button"
-              className="seam__tab seam__tab--icon"
-              onClick={detail.onNext}
-              disabled={!detail.hasNext}
-              title="下一张（→）"
-              aria-label="下一张（→）"
-            >
-              {ICON_NEXT}
-            </button>
-            {detailInfoHidden !== undefined && onToggleInfo ? (
+            <div className="seam__ops-row seam__ops-row--3">
+              <button type="button" className="seam__tab seam__tab--icon" onClick={detail.onBack} title="返回（Esc）" aria-label="返回（Esc）">
+                {ICON_BACK}
+              </button>
               <button
                 type="button"
-                className={'seam__tab seam__tab--icon' + (detailInfoHidden ? '' : ' is-on')}
-                onClick={onToggleInfo}
-                title={detailInfoHidden ? '显示信息（I）' : '收起信息（I）'}
-                aria-label={detailInfoHidden ? '显示信息（I）' : '收起信息（I）'}
+                className="seam__tab seam__tab--icon"
+                onClick={detail.onPrev}
+                disabled={!detail.hasPrev}
+                title="上一张（←）"
+                aria-label="上一张（←）"
               >
-                {ICON_INFO}
+                {ICON_PREV}
               </button>
-            ) : null}
-            <button
-              type="button"
-              className={'seam__tab seam__tab--icon' + (detail.playing ? ' is-on' : '')}
-              onClick={detail.onTogglePlay}
-              title={detail.playing ? '暂停放映（P）' : '自动放映（P）'}
-              aria-label={detail.playing ? '暂停放映（P）' : '自动放映（P）'}
-              aria-pressed={detail.playing}
-            >
-              {detail.playing ? ICON_PAUSE : ICON_PLAY}
-            </button>
-            <button
-              type="button"
-              className={'seam__tab seam__tab--icon' + (detail.matte ? ' is-on' : '')}
-              onClick={detail.onToggleMatte}
-              title={detail.matte ? '沉浸视图（M）' : '留白视图（M）'}
-              aria-label={detail.matte ? '沉浸视图（M）' : '留白视图（M）'}
-              aria-pressed={detail.matte}
-            >
-              {ICON_MATTE}
-            </button>
-            <button
-              type="button"
-              className={'seam__tab seam__tab--icon' + (detail.immersive ? ' is-on' : '')}
-              onClick={detail.onToggleImmersive}
-              title={detail.immersive ? '退出沉浸模式（H / Esc）' : '沉浸模式（H）'}
-              aria-label={detail.immersive ? '退出沉浸模式（H / Esc）' : '沉浸模式（H）'}
-              aria-pressed={detail.immersive}
-              aria-keyshortcuts="H"
-            >
-              {ICON_FIT}
-            </button>
+              <button
+                type="button"
+                className="seam__tab seam__tab--icon"
+                onClick={detail.onNext}
+                disabled={!detail.hasNext}
+                title="下一张（→）"
+                aria-label="下一张（→）"
+              >
+                {ICON_NEXT}
+              </button>
+            </div>
+            <div className={'seam__ops-row ' + (detailInfoHidden !== undefined && onToggleInfo ? 'seam__ops-row--4' : 'seam__ops-row--3')}>
+              {detailInfoHidden !== undefined && onToggleInfo ? (
+                <button
+                  type="button"
+                  className={'seam__tab seam__tab--icon' + (detailInfoHidden ? '' : ' is-on')}
+                  onClick={onToggleInfo}
+                  title={detailInfoHidden ? '显示信息（I）' : '收起信息（I）'}
+                  aria-label={detailInfoHidden ? '显示信息（I）' : '收起信息（I）'}
+                >
+                  {ICON_INFO}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={'seam__tab seam__tab--icon' + (detail.playing ? ' is-on' : '')}
+                onClick={detail.onTogglePlay}
+                title={detail.playing ? '暂停放映（P）' : '自动放映（P）'}
+                aria-label={detail.playing ? '暂停放映（P）' : '自动放映（P）'}
+                aria-pressed={detail.playing}
+              >
+                {detail.playing ? ICON_PAUSE : ICON_PLAY}
+              </button>
+              <button
+                type="button"
+                className={'seam__tab seam__tab--icon' + (detail.matte ? ' is-on' : '')}
+                onClick={detail.onToggleMatte}
+                title={detail.matte ? '沉浸视图（M）' : '留白视图（M）'}
+                aria-label={detail.matte ? '沉浸视图（M）' : '留白视图（M）'}
+                aria-pressed={detail.matte}
+              >
+                {ICON_MATTE}
+              </button>
+              <button
+                type="button"
+                className={'seam__tab seam__tab--icon' + (detail.immersive ? ' is-on' : '')}
+                onClick={detail.onToggleImmersive}
+                title={detail.immersive ? '退出沉浸模式（H / Esc）' : '沉浸模式（H）'}
+                aria-label={detail.immersive ? '退出沉浸模式（H / Esc）' : '沉浸模式（H）'}
+                aria-pressed={detail.immersive}
+                aria-keyshortcuts="H"
+              >
+                {ICON_FIT}
+              </button>
+            </div>
             <span className="seam__count">
               {String(detail.index + 1).padStart(2, '0')} / {formatCount(detail.total)}
             </span>
@@ -829,6 +932,12 @@ export function Sidebar({
       {/* 浮层必须挂在 nav 之外：`.seam.rail` 有 backdrop-filter，会给 fixed 子元素
           重新建立包含块，再加上底栏的 overflow 裁切，浮层会被压回底栏里。 */}
       {moreOpen ? (
+            <>
+            <div
+              className="rail__more-scrim"
+              onClick={() => setMoreOpen(false)}
+              aria-hidden="true"
+            />
             <div
               id="rail-more"
               className="rail__more-sheet"
@@ -836,6 +945,7 @@ export function Sidebar({
               aria-label="更多导航"
               ref={moreRef}
             >
+              <span className="rail__more-handle" aria-hidden="true" />
               <div className="rail__more-extra">
                 <p className="rail__more-title">工具</p>
                 <div className="rail__more-grid">
@@ -1033,9 +1143,30 @@ export function Sidebar({
                 </div>
               </div>
             </div>
+            </>
       ) : null}
 
-      {panel ? (
+      <CommandPalette
+        open={panel === 'search'}
+        query={filters.query}
+        onQueryChange={(next) => onFilters({ ...filters, query: next })}
+        onClose={() => setPanel(null)}
+        onCommitSearch={rememberSearch}
+        recentSearches={recentSearches}
+        searchPhase={searchPhase}
+        shownCount={shown}
+        totalCount={total}
+        previewItems={previewItems}
+        paths={paths}
+        tags={facetTags}
+        groups={facetGroups}
+        actions={commandActions}
+        onOpenTag={onOpenTag}
+        onOpenGroup={onOpenGroup}
+        onOpenDetail={onOpenDetail}
+      />
+
+      {panel && panel !== 'search' ? (
         <div
           className="panel__scrim"
           onClick={() => setPanel(null)}
@@ -1043,7 +1174,7 @@ export function Sidebar({
         />
       ) : null}
 
-      {panel ? (
+      {panel && panel !== 'search' ? (
         <div
           className="panel"
           id="seam-panel"
@@ -1051,93 +1182,21 @@ export function Sidebar({
           role="dialog"
           aria-modal="false"
           aria-labelledby={'seam-panel-trigger-' + panel}
+          style={panelTop !== null ? { top: panelTop } : undefined}
         >
-          {panel === 'search' ? (
-            <>
-              <p className="panel__title">搜索</p>
-              <label className="field">
-                {ICON_SEARCH}
-                <input
-                  value={filters.query}
-                  placeholder="搜索名称、标签、分组、分级"
-                  aria-label="搜索图片：名称、标签、分组、分级"
-                  autoFocus
-                  onFocus={onSearchIntent}
-                  onChange={(event) => onFilters({ ...filters, query: event.target.value })}
-                  onKeyDown={(event) => {
-                    // 中文输入法用 Enter 选词时不要提交/关闭面板。
-                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
-                    event.preventDefault();
-                    rememberSearch(filters.query);
-                    setPanel(null);
-                  }}
-                />
-              </label>
-              <p className="panel__hint panel__hint--count" aria-live="polite">
-                {filters.query.trim()
-                  ? `找到 ${formatCount(shown)} 张`
-                  : `全部 ${formatCount(total)} 张`}
-              </p>
-              <p className="panel__hint">
-                {searchPhase === 'loading'
-                  ? '搜索索引加载中，先按文件名过滤…'
-                  : searchPhase === 'unavailable'
-                    ? '搜索索引不可用，当前按文件名过滤。'
-                    : '名称、标签、分组、分级均参与。'}
-              </p>
-              <details className="panel__syntax">
-                <summary>高级语法</summary>
-                <p>空格分隔多个词，-词 排除，tag:标签 限定。</p>
-              </details>
-              {!filters.query.trim() && recentSearches.length > 0 ? (
-                <div className="panel__recent">
-                  <p className="panel__hint panel__recent-title">最近搜索</p>
-                  <div className="panel__chips">
-                    {recentSearches.map((entry) => (
-                      <button
-                        key={entry}
-                        type="button"
-                        className="panel__chip"
-                        onClick={() => {
-                          onFilters({ ...filters, query: entry });
-                          rememberSearch(entry);
-                        }}
-                      >
-                        {entry}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-              <div className="panel__actions">
-                <button type="button" className="ghost" onClick={() => onFilters({ ...filters, query: '' })}>
-                  清空
-                </button>
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => {
-                    rememberSearch(filters.query);
-                    setPanel(null);
-                  }}
-                >
-                  查看结果
-                </button>
-              </div>
-            </>
-          ) : null}
-
           {panel === 'sort' ? (
             <>
               <p className="panel__title">排序</p>
               <p className="panel__hint" style={{ marginTop: 0 }}>
                 当前：{sortLabel}
               </p>
-              <div className="list">
+              <div className="list" role="radiogroup" aria-label="排序方式">
                 {SORT_MODES.map(([mode, label]) => (
                   <button
                     key={mode}
                     type="button"
+                    role="radio"
+                    aria-checked={sort === mode}
                     className={'list__row' + (sort === mode ? ' is-on' : '')}
                     onClick={() => {
                       onSort(mode);
@@ -1149,6 +1208,20 @@ export function Sidebar({
                   </button>
                 ))}
               </div>
+              {sort === 'random' && onReshuffle ? (
+                <div className="panel__actions">
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      onReshuffle();
+                      setPanel(null);
+                    }}
+                  >
+                    重新洗牌
+                  </button>
+                </div>
+              ) : null}
             </>
           ) : null}
 
