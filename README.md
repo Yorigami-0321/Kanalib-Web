@@ -1,7 +1,13 @@
 # kanalib-wall — 云端图片墙前端（F-081）
 
-Kanalib 的**只读静态图片墙**前端：纯静态 SPA（Vite + React 19 + TypeScript），
-数据全部来自发布器导出的静态文件（`index.json` + 分片 + 缩略图），不连后端、不带写入能力。
+Kanalib 的**只读图片墙**前端：SPA（Vite + React 19 + TypeScript），不带写入能力。
+两种数据源共用同一套页面层，构建期用 `VITE_WALL_SOURCE` 选择（见下「数据层」）：
+
+- `static`（默认）：数据来自发布器导出的静态文件（`index.json` + 分片 + 缩略图），无后端也能跑
+- `api`：数据来自 `kanalib-web` 的只读 API（F-088，默认根 `/api/`，`VITE_WALL_API` 可覆盖）
+
+本仓是主仓 [Kanalib](https://github.com/Yorigami-0321/Kanalib) 的 `web/` submodule，
+也可独立 clone 开发。
 
 - 墙页 `#/`：360° 全向无限画布，格子按 `(种子, 格号)` 按需生成；横/竖排混搭与跨行主图
 - 墙页单击卡片 = **原位聚焦**：**被点卡片留在点击位置**按原图比例放大，同格其余图挤到它周围的右侧列/底部带；
@@ -17,22 +23,22 @@ Kanalib 的**只读静态图片墙**前端：纯静态 SPA（Vite + React 19 + T
 - 触控板：双指横滑/纵滑都平移画布；详情 1× 时横向 wheel 换图；`Ctrl/⌘+滚轮` 才是捏合缩放
 - 左侧 208px 横排导航（F-087）收四套入口、搜索/排序与功能键；60px 折叠，≤760px 变底部 tab，≤900px 信息检查器改为底部 sheet
 
-契约以 [`docs/backlog/photo-wall-contract.md`](../docs/backlog/photo-wall-contract.md) v1 为准（字段、目录、不变量）。
-交互标准与验收口径见 [`docs/backlog/photo-wall-v3.md`](../docs/backlog/photo-wall-v3.md)、
-[`docs/backlog/photo-wall-status.md`](../docs/backlog/photo-wall-status.md)。
+契约以主仓 [`docs/backlog/photo-wall-contract.md`](https://github.com/Yorigami-0321/Kanalib/blob/main/docs/backlog/photo-wall-contract.md) v1 为准（字段、目录、不变量）。
+交互标准与验收口径见主仓 [`docs/backlog/photo-wall-v3.md`](https://github.com/Yorigami-0321/Kanalib/blob/main/docs/backlog/photo-wall-v3.md)、
+[`docs/backlog/photo-wall-status.md`](https://github.com/Yorigami-0321/Kanalib/blob/main/docs/backlog/photo-wall-status.md)。
 
 ## 快速开始
 
 ```bash
-cd web
+# 独立 clone 时在仓库根目录；作为主仓 submodule 时先 cd web
 pnpm install
 pnpm dev           # http://127.0.0.1:5273
 ```
 
-开发时把发布器导出的数据放到 `web/public/data/`（该目录被 `.gitignore` 忽略，不入库）：
+开发时把发布器导出的数据放到 `public/data/`（该目录被 `.gitignore` 忽略，不入库）：
 
 ```text
-web/public/data/
+public/data/
 ├─ index.json            # schema / count / shards / facets / paths
 ├─ m/0000.json           # 分片，items 数组
 ├─ t256/<id>.jpg         # 256 长边缩略图（网格 1x）
@@ -46,6 +52,7 @@ web/public/data/
 
 ```bash
 pnpm typecheck     # tsc --noEmit
+pnpm test          # vitest run
 pnpm build         # tsc --noEmit && vite build -> dist/
 pnpm preview       # http://127.0.0.1:4273，服务 dist/
 ```
@@ -55,7 +62,7 @@ pnpm preview       # http://127.0.0.1:4273，服务 dist/
 默认数据根是站点相对的 `./data/`。本地工作区现在默认就是 `D:\Pictures\bili` 的真实库导出（937 条）；合成库与测试图片已按用户要求清理。若数据由别的域名/CDN 提供，构建（或 dev 时的 `.env.local`）里覆盖：
 
 ```bash
-# .env.local（web/ 下，已被 .gitignore 忽略）
+# .env.local（仓库根目录下，已被 .gitignore 忽略）
 VITE_WALL_DATA=https://cdn.example.com/kanalib-wall/
 # 或开发期指向导出目录
 VITE_WALL_DATA=./wall_export/
@@ -65,7 +72,8 @@ VITE_WALL_DATA=./wall_export/
 
 ## 部署
 
-`pnpm build` 产出 `web/dist/`，是**纯静态**目录，任何静态托管（对象存储 + CDN、Nginx、GitHub Pages…）都能直接放。
+`pnpm build` 产出 `dist/`，是**纯静态**目录，任何静态托管（对象存储 + CDN、Nginx、GitHub Pages…）都能直接放；
+`api` 数据源形态下则需同源或反代提供 `/api/`（见主仓 `deploy/` 模板）。
 `vite.config.ts` 里 `base: './'`，因此可以部署在任意子路径（例如 `https://host/photos/`），不需要改配置。
 
 数据目录与站点同源时直接放 `dist/data/`；数据放 CDN 时用 `VITE_WALL_DATA` 指过去（注意 CORS：`index.json` 与分片需要允许跨域读取）。
@@ -87,8 +95,11 @@ interface WallSource {
 }
 ```
 
-当前实现 `StaticSource`：`index.json` 首次加载 → 首片到达即铺满无限墙，其余分片在 `requestIdleCallback` 空闲期按序补拉；有限墙/搜索仍接近末尾就追加。某片失败不会推进游标，下次自动/手动重试仍是同一片。
-将来接只读 API 时只需再写一个 `ApiSource` 实现同一接口，页面层不用改。
+两个实现共用同一接口，`src/source/index.ts` 的 `createSource()` 按构建期
+`VITE_WALL_SOURCE` 选择：
+
+- `StaticSource`（默认）：`index.json` 首次加载 → 首片到达即铺满无限墙，其余分片在 `requestIdleCallback` 空闲期按序补拉；有限墙/搜索仍接近末尾就追加。某片失败不会推进游标，下次自动/手动重试仍是同一片。
+- `ApiSource`（`VITE_WALL_SOURCE=api`，F-088）：走 `kanalib-web` 只读 API（默认 `/api/`，`VITE_WALL_API` 可覆盖），服务端分页，页面层无感知。
 
 容错口径（`normalizeItem`）：id 必须是 40/64 位 `[0-9a-z]`；缺可选字段不报错；`w/h` 非正的条目直接跳过并计数。
 
@@ -154,7 +165,7 @@ interface WallSource {
 ## 目录结构
 
 ```text
-web/
+（仓库根目录；主仓中位于 web/）
 ├─ index.html
 ├─ vite.config.ts          # base './'，dev 5273 / preview 4273
 ├─ tsconfig.json
@@ -163,7 +174,7 @@ web/
    ├─ main.tsx
    ├─ App.tsx              # 路由、筛选、概要、详情展开
    ├─ styles.css           # 主题变量、画布、缝
-   ├─ source/              # StaticSource + 契约类型 + 数据根配置
+   ├─ source/              # StaticSource / ApiSource + 契约类型 + 数据根配置
    ├─ lib/                 # 路由、pHash、世界布局、强调色、共享元素展开、档位 URL
    ├─ state/               # useWall（顺序装片）、筛选
    └─ components/          # Wall / WallCard / Sidebar / TagGallery / BucketGallery / Detail / Inspector / GestureDebug + 各自 CSS
@@ -178,5 +189,4 @@ web/
 | react / react-dom | UI | MIT |
 | vite / @vitejs/plugin-react / typescript | 构建与类型检查 | MIT / MIT / Apache-2.0 |
 
-不引入遥测、外链字体或 CDN 资源；公开墙默认可被搜索引擎收录（W4）。需要私密部署时在托管层加鉴权，
-或给 `index.html` 补回 `<meta name="robots" content="noindex, nofollow">`。
+不引入遥测、外链字体或 CDN 资源；收录与私密部署口径见上「部署」。
